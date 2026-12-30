@@ -26,6 +26,7 @@
       - _approved.kinds is sequence and _approved.kinds is not string and _approved.kinds is not mapping
       - _approved.kinds | length > 0
       - _approved.kinds | difference(['tmp', 'dnf', 'journal', 'rotated', 'crash', 'audit']) | length == 0
+      - not disk_cleanup_only | default([]) or _approved.kinds | difference(disk_cleanup_only) | length == 0
       - _approved.tmp is sequence and _approved.tmp is not string and _approved.tmp is not mapping
       - "'tmp' not in _approved.kinds or _approved.tmp | length > 0"
     fail_msg: >-
@@ -40,7 +41,8 @@
 - name: Disk | check mount, age and open files again for each kind
   ansible.builtin.raw: >-
     /bin/bash -c {{ _script | quote }} disk-clean
-    {{ 'clean' if _dc_phase == 'apply' and not ansible_check_mode else 'scan' }}
+    {{ 'clean' if _dc_phase == 'apply' and not ansible_check_mode else
+       'scan-only' if _dc_phase == 'plan' and disk_cleanup_only else 'scan' }}
     {{ finding.data.mount | quote }} {{ _kinds | join(',') | quote }}
     {{ _dc_rules.policy | quote }} {{ _dc_rules.journal | int }} {{ _dc_rules.rotated | int }}
     {{ _dc_rules.crash | int }} {{ _dc_rules.audit | int }}
@@ -60,7 +62,7 @@
       )
       {{ lookup('ansible.builtin.file', role_path ~ '/files/disk_clean.sh') }}
     _approved: "{{ disk_cleanup_plan[inventory_hostname] }}"
-    _kinds: "{{ ['tmp', 'dnf', 'journal', 'rotated', 'crash', 'audit'] if _dc_phase == 'plan' else _approved.kinds }}"
+    _kinds: "{{ (disk_cleanup_only or ['tmp', 'dnf', 'journal', 'rotated', 'crash', 'audit']) if _dc_phase == 'plan' else _approved.kinds }}"
   register: _dc_run
   check_mode: false
   changed_when: _dc_phase == 'apply' and not ansible_check_mode
@@ -68,4 +70,4 @@
 
 - name: Disk | the space and files on this mount
   ansible.builtin.set_fact:
-    _dc: "{{ _dc_run.stdout | disk_cleanup_result(_dc_rules, finding, finding_job.id, _dc_phase, ansible_check_mode) }}"
+    _dc: "{{ _dc_run.stdout | disk_cleanup_result(_dc_rules, finding, finding_job.id, _dc_phase, ansible_check_mode, disk_cleanup_only) }}"

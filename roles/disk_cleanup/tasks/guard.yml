@@ -38,6 +38,16 @@
     _ages: "{{ [disk_cleanup_journal_days, disk_cleanup_log_days, disk_cleanup_crash_days, disk_cleanup_audit_days] }}"
     _names: "{{ disk_cleanup_keep + tmp_cleanup_keep }}"
 
+- name: Disk | check the kinds before reading the host
+  ansible.builtin.assert:
+    that:
+      - disk_cleanup_only | type_debug == 'list'
+      - disk_cleanup_only | reject('string') | list | length == 0
+      - disk_cleanup_only | difference(['tmp', 'dnf', 'journal', 'rotated', 'crash', 'audit']) | length == 0
+      - disk_cleanup_only | unique | list | length == disk_cleanup_only | length
+    quiet: true
+    fail_msg: "SA-DISK-07: Invalid disk_cleanup_only - list each cleanup kind once or use []."
+
 - name: Disk | each tmp folder has one age
   ansible.builtin.assert:
     that:

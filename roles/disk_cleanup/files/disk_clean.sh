@@ -1,5 +1,5 @@
 #!/bin/bash
-# disk_clean.sh scan|clean MOUNT KINDS AUDIT JOURNAL_DAYS LOG_DAYS CRASH_DAYS AUDIT_DAYS
+# disk_clean.sh scan|scan-only|clean MOUNT KINDS AUDIT JOURNAL_DAYS LOG_DAYS CRASH_DAYS AUDIT_DAYS
 #   KEEP_COUNT NAME... TMP_KEEP_COUNT NAME... [--plan EPOCH AUDIT_DIR COUNT FOLDER...] [TMP_DIR DAYS ...]
 # NUL records go to awk. Only totals and the five biggest paths go back to Ansible.
 set -uo pipefail
@@ -7,7 +7,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 root=
 mode=$1 mount=$2 kinds=$3 policy=$4 journal_days=$5 log_days=$6 crash_days=$7 audit_days=$8
 shift 8
-case "$mode" in scan|clean) ;; *) exit 2 ;; esac
+biggest=1
+case "$mode" in scan|clean) ;; scan-only) mode=scan; biggest=0 ;; *) exit 2 ;; esac
 case "$policy" in forwarded|always|never) ;; *) exit 2 ;; esac
 for n in "$journal_days" "$log_days" "$crash_days" "$audit_days"; do
     [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || exit 2
@@ -381,7 +382,7 @@ space() { df -B1 --output=used,avail,pcent -- "$base" | tail -1; }
         run_kind || failed=1
         printf 'R %s %s %s\0' "$kind" "$failed" "$(space)"
     done
-    if [[ $mode == scan ]]; then
+    if [[ $mode == scan && $biggest == 1 ]]; then
         timeout 30 find "$base" -xdev -type f -printf 'L %s %p\0' 2>/dev/null || printf 'P\0'
     fi
 } | awk -v RS='\0' -v root="$root" '

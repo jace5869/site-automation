@@ -1026,6 +1026,7 @@ File: `roles/disk_cleanup/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
+| `disk_cleanup_only` | `[]` | Plan only these kinds (tmp, dnf, journal, rotated, crash, audit). An empty list includes every kind. |
 | `disk_cleanup_journal_days` | `30` | Keep at least this many days of archived persistent journals. |
 | `disk_cleanup_log_days` | `30` | Keep rotated logs this many days after their last write. |
 | `disk_cleanup_keep` | `['maillog*']` | Keep these log names and folders (the mail reports need maillog). |

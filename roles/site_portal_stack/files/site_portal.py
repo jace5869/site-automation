@@ -3487,6 +3487,33 @@ def plan_ready(step, by_node):
     return any((by_node.get(i) or {}).get("status") == "successful" for i in step.get("failure") or [])
 
 
+DISK_WORKFLOW = "Disk - clean up (approved)"
+DISK_KINDS = {"tmp": "Temporary files", "dnf": "Package cache", "journal": "Archived journals",
+              "rotated": "Rotated logs in /var/log", "crash": "Crash dumps", "audit": "Rotated audit logs"}
+
+
+def disk_choices(art):
+    """Match the plan's kinds to the size lines its check already shows. Never offer the biggest files left."""
+    plans = art.get("disk_cleanup_plan")
+    if not isinstance(plans, dict) or len(plans) != 1:
+        return []
+    kinds = deploy_mapping(next(iter(plans.values()))).get("kinds")
+    summary = deploy_mapping(art.get("site_approval_summary"))
+    rows = summary.get("items")
+    if (not isinstance(kinds, list) or not 1 <= len(kinds) <= 6 or not isinstance(rows, list)
+            or deploy_mapping(summary.get("counts")).get("changes") != len(kinds)
+            or not all(isinstance(k, str) and k in DISK_KINDS for k in kinds) or len(set(kinds)) != len(kinds)):
+        return []
+    choices = []
+    for kind, row in zip(kinds, rows):
+        what = deploy_mapping(row).get("what")
+        match = isinstance(what, str) and re.match(r"([^,]+), [0-9]+ files?, ([0-9]+(?:\.[0-9]+)? (?:[KMGT]i)?B), ", what)
+        if not match or match[1] != DISK_KINDS[kind]:
+            return []
+        choices.append({"kind": kind, "label": match[1], "size": match[2]})
+    return choices if len(choices) == len(kinds) else []
+
+
 def merge_summaries(sums):
     """1.92.0: the site_approval_summary of each check job of one workflow (Linux and Windows side by side, one approval) -> one:
     the items one after the other, the counts added up, the first title."""
@@ -4734,6 +4761,11 @@ class Portal(object):
             code, data = submit()
         if code not in (200, 201):
             return code, data
+        if name == "disk_cleanup" and "disk_cleanup_only" in values:
+            jid = data.get("workflow_job", data.get("id")) if isinstance(data, dict) else None
+            if (type(jid) is not int or jid <= 0 or data.get("id", jid) != jid
+                    or not isinstance(data.get("ignored_fields", {}), dict)):
+                return 502, {"error": "AAP did not confirm the new workflow."}
         jid = int(data.get("workflow_job") or data.get("job") or data.get("id"))
         ignored = data.get("ignored_fields") or {}
         problem = ""
@@ -5398,6 +5430,12 @@ class Portal(object):
                         "plan": approval_summary(merge_summaries([a.get("site_approval_summary") for a in al])),
                         **next((p for p in plans if p["deploy_plan"]), {})}
 
+            if wjs[w].get("name") == DISK_WORKFLOW and cache[w]["plan"] and not unfinished:
+                checks = [j for node, j in finished if node not in after and "disk_cleanup_plan" in arts[j]]
+                if len(checks) == 1 and str(arts[checks[0]].get("disk_cleanup_plan_workflow")) == str(w):
+                    cache[w]["disk_job"] = checks[0]
+                    cache[w]["plan"]["disk_choices"] = disk_choices(arts[checks[0]])
+
     def approvals(self, cn="", fresh=False, with_placements=True):
         """1.78.4: EVERY pending workflow approval in AAP that the portal's account can see, the expired ones left out -> (code, {approvals}). Each has its workflow,
         who or what started it (a person in the portal, a schedule, a person in AAP), its own name and description, the time left, the report the steps
@@ -6046,6 +6084,95 @@ class Portal(object):
             final_state = "failed"
         done = mgr.finish_run(rec["run"], final_state, res, finished=row.get("finished"))
         return 200, {"state": done["state"], "result": done["result"], "job": done["job"]}
+
+    def replan_disk(self, cn, ip, body):
+        aid, kinds = body.get("approval"), body.get("kinds")
+        invalid = 400, {"error": "SA-DISK-08: Check the waiting plan and choose some of its kinds."}
+        unavailable = 502, {"error": "SA-DISK-09: Could not confirm the approval in AAP - refresh Approvals."}
+        denied = 502, {"error": "SA-DISK-10: The plan was denied but the new plan could not be started. Start Clean up again from the finding."}
+        if (set(body) != {"approval", "kinds"} or type(aid) is not int or not 0 < aid < 10**12
+                or not isinstance(kinds, list) or not 1 <= len(kinds) <= 5
+                or not all(isinstance(k, str) for k in kinds) or len(set(kinds)) != len(kinds)):
+            return invalid
+        name = "disk_cleanup"
+        failure = unavailable
+        try:
+            with self.decision_lock, access_pinned(self.cfg):
+                code, ap = self._decision_approval(cn, ip, aid, "deny")
+                if code != 200:
+                    return (code, {"error": "SA-DISK-08: Cannot decide this approval - refresh Approvals."}) if 400 <= code < 500 else unavailable
+                action = self.actions.get(name)
+                if (not action or action.get("discovered") or action["aap"] != {"type": "workflow", "name": DISK_WORKFLOW}
+                        or ap["workflow"] != DISK_WORKFLOW or ap["action"] != name or type(ap["id"]) is not int):
+                    return invalid
+                wid = ap["workflow_job"]
+                choices = (ap["plan"] or {}).get("disk_choices", [])
+                if not set(kinds) < {c["kind"] for c in choices}:
+                    return invalid
+                # The shared list is filtered by AAP. Require its explicit status and the same source run too.
+                code, listing = self.pending()
+                pending = [row for row in listing["rows"] if row["id"] == aid] if code == 200 else []
+                if (len(pending) != 1 or pending[0].get("status") != "pending"
+                        or pending[0]["summary_fields"]["source_workflow_job"]["id"] != wid):
+                    return invalid
+                jid = self.wf_info[wid]["disk_job"]
+                action, why = self._action_inventory(name, action)
+                if why or ap["template_key"] != "wf_%d" % action["tid"]:
+                    return invalid
+                code, run = self.aap.call("GET", "workflow_jobs/%d/" % wid)
+                if (code != 200 or type(run["id"]) is not int or run["id"] != wid or run["name"] != DISK_WORKFLOW
+                        or run["status"] != "running" or run["workflow_job_template"] != action["tid"]):
+                    return invalid
+                extra = run["extra_vars"]
+                if isinstance(extra, str):
+                    extra = site_aap.vars_of(extra)
+                sent = {k: extra.get(k) for k in ("target", "report_job", "finding_id")}
+                if not all(isinstance(v, str) for v in sent.values()) or run["limit"] != sent["target"]:
+                    return invalid
+                # Re-read the actual check job before denying. A cached display is not authority for the selection.
+                code, job = self.aap.call("GET", "jobs/%d/" % jid)
+                if code != 200 or type(job["id"]) is not int or job["id"] != jid or job["status"] != "successful":
+                    return invalid
+                art = job["artifacts"]
+                if str(art["disk_cleanup_plan_workflow"]) != str(wid) or disk_choices(art) != choices:
+                    return invalid
+                plan = art["disk_cleanup_plan"].get(sent["target"])
+                if not plan or plan.get("finding") != sent["finding_id"] or plan.get("job") != sent["report_job"]:
+                    return invalid
+                values, problems = self.check(name, sent, action)
+                if problems or values != sent:
+                    return invalid
+                values["disk_cleanup_only"] = kinds
+                launch_body = {"extra_vars": dict(values, portal_requested_by=cn), "limit": values["target"]}
+                guard = self.launch_guard(cn, ip, action, ap["template_key"], launch_body, None)
+                if guard:
+                    return 403, {"error": "SA-DISK-08: Cannot start Clean up here - check Run access and launch settings."}
+                code, template = self.aap.call("GET", "workflow_job_templates/%d/" % action["tid"])
+                if (code != 200 or template["id"] != action["tid"] or template["name"] != DISK_WORKFLOW
+                        or template["ask_variables_on_launch"] is not True or template["ask_limit_on_launch"] is not True):
+                    return invalid
+                code, result = self._post_decision(cn, ip, aid, "deny", ap)
+                if code != 200 or result.get("ok") is not True or result.get("decision") != "deny":
+                    return unavailable
+            # AAP may still be closing the denied workflow. Keep the normal per-finding launch lock and running check.
+            nodes, why = self.aap._paged("workflow_jobs/%d/workflow_nodes/?page_size=200" % wid)
+            decisions = [j for n in nodes if n["workflow_job"] == wid and (j := n["summary_fields"].get("job"))
+                         and j["id"] == aid and j["type"] == "workflow_approval"]
+            if why or len(decisions) != 1 or type(decisions[0]["id"]) is not int or decisions[0]["status"] != "failed":
+                return unavailable
+            failure = denied
+            for delay in (0.25, 0.5, 1, 2):
+                busy = self.running(name, values)
+                if not busy or busy["job_id"] != wid:
+                    break
+                time.sleep(delay)
+            with self.key_lock(self.once_key(name, values)):
+                code, result = self._launch(cn, ip, name, action, values)
+            if code == 201 and not result.get("warning") and type(result["job_id"]) is int and result["job_id"] > 0:
+                return code, result
+            return denied
+        except Exception:  # malformed or incomplete controller replies, including timeouts
+            return failure
 
     def _decision_approval(self, cn, ip, aid, decision):
         audit = {"event": "placement_refused" if decision == "placement" else "refused", "user": cn, "ip": ip, "approval": aid}
@@ -7648,6 +7775,9 @@ def decide_box_html(cfg, a):
         blocked = (vm_plan or {}).get("approve_error")
         buttons = [] if pending_job or blocked else ['<button type="button" class="pri" data-d="approve">%s</button>' % approve]
         buttons.append('<button type="button" class="deny" data-d="deny">Deny</button>')
+        if a.get("workflow") == DISK_WORKFLOW and a.get("action") == "disk_cleanup" and (a.get("plan") or {}).get("disk_choices"):
+            buttons.append('<button type="button" data-disk-choices="%s">Approve only some...</button>' %
+                           esc(json.dumps(a["plan"]["disk_choices"])))
         if vm_plan and editable_vms:
             buttons.append('<button type="button" data-change-placement>Change placement...</button>')
         act = ('<div class="dbtns" data-aid="%d" data-viewer="%s" data-saved-job="%s"%s%s>%s<span class="sp"></span>%s<span class="state" aria-live="polite"></span>'
@@ -10336,7 +10466,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/api/inventory":                 # Neon 1340 r3 #2: only an action's (or an inventory's) of their own - both checked there
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 return bool((q.get("action") or [""])[-1] or (q.get("inv") or [""])[-1])
-            return bool(re.match(r"^/(|jobs|approvals|refresh|api/approvals|api/summary|api/me)$", path)
+            return bool(re.match(r"^/(|jobs|approvals|refresh|api/approvals|api/approvals/replan|api/summary|api/me)$", path)
                         or re.match(r"^/(api/)?jobs/\d{1,12}(/progress)?$", path)
                         or re.match(r"^/api/approvals/\d{1,12}/(approve|deny|placement)$", path))
 
@@ -12428,7 +12558,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
             m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_ops_hide and not m_ops_sources and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
+            replan = path == "/api/approvals/replan"
+            if not replan and not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_ops_hide and not m_ops_sources and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -12451,10 +12582,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(413, ops_hide.HideError(6).answer if m_ops_hide else {"error": "Too long."})
             try:
                 body = json.loads(self.rfile.read(n).decode("utf-8") or "{}",
-                                  object_pairs_hook=portal_access.unique if m_ops_hide else None)
+                                  object_pairs_hook=portal_access.unique if m_ops_hide or replan else None)
             except (ValueError, UnicodeDecodeError, RecursionError):        # Codex #19: nested too deep is "not JSON" too
+                if replan:
+                    return self._send(400, {"error": "SA-DISK-08: Invalid request - refresh Approvals."})
                 return self._send(400, ops_hide.HideError(2).answer if m_ops_hide else {"error": "Not JSON."})
             if not isinstance(body, dict):
+                if replan:
+                    return self._send(400, {"error": "SA-DISK-08: Invalid request - refresh Approvals."})
                 return self._send(400, ops_hide.HideError(2).answer if m_ops_hide else {"error": "Not a JSON object."})
             if m_ops_hide:
                 if not cfg.operations:
@@ -12794,6 +12929,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     options["expand"] = xq
                 code, out = portal.launch(*(args + ((jt,) if isinstance(jt, str) else ())), **options)
                 return self._send(code, out)
+            if replan:
+                return self._send(*portal.replan_disk(cn, self._ip(), body))
             if m_dec.group(2) == "placement":
                 return self._send(*portal.change_placement(cn, self._ip(), int(m_dec.group(1)), body.get("vms") if set(body) <= {"vms", "confirmation"} else None, body.get("confirmation")))
             code, out = portal.decide(cn, self._ip(), int(m_dec.group(1)), m_dec.group(2), body.get("plan"))

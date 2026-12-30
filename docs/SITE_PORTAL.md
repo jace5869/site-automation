@@ -2073,6 +2073,12 @@ from the link.
 Use **Clean up** on a Linux `disk_full` finding. Read the plan before you approve. It shows files, size and
 age by kind, the estimated use after cleanup, the warning level and up to five big files left (30 second scan).
 
+To keep some kinds out, choose **Approve only some...** on the waiting approval. Tick the kinds to clean
+and choose **Deny and plan again**. You need permission to decide the approval and to run **Clean up**.
+This denies the old plan and requests a new one in your name. The new plan checks only the ticked kinds
+and skips the scan for big files. Nothing is deleted until the whole new plan is approved.
+If the site forbids approving your own request, another approver must approve the new plan.
+
 | Filesystem holding the folder | What can go (defaults) | What stays |
 |---|---|---|
 | `/tmp` or `/var/tmp` | Old tmp files after 10 or 30 days, as in workflow 42 | Sockets and `tmp_cleanup_keep` names |
@@ -2133,6 +2139,24 @@ The job received an internal variable. Remove it from inventory or extra variabl
 
 The plan expired, its time is invalid or the audit folder changed. Check the host clock and audit settings,
 then run workflow 49 again.
+
+##### SA-DISK-07
+
+Check `disk_cleanup_only`. Use a list with each kind at most once (`tmp`, `dnf`, `journal`, `rotated`, `crash`, `audit`)
+or `[]` for every kind. Run workflow 49 again.
+
+##### SA-DISK-08
+
+Refresh **Approvals**. Check that the plan is still waiting, you can decide it and run **Clean up**, and
+you chose fewer than all its kinds. For all kinds, use **Approve**.
+
+##### SA-DISK-09
+
+The portal could not confirm the approval in AAP. Check the workflow in AAP and refresh **Approvals**.
+
+##### SA-DISK-10
+
+The plan was denied. Check **Jobs** for a new run. If none started, start **Clean up** again from the finding.
 
 ### Restart (workflow 50)
 

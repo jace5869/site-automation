@@ -18,6 +18,10 @@
 ## It carries out the plan of the workflow's own first step for this host and mount, then reads the mount again.
 
 # ---- disk_cleanup --------------------------------------------------------------------------------
+## Plan only these kinds (tmp, dnf, journal, rotated, crash, audit). An empty list includes every
+## kind.
+# disk_cleanup_only: []
+
 ## Keep at least this many days of archived persistent journals.
 # disk_cleanup_journal_days: 30
 

@@ -104,9 +104,9 @@ async function call(path, opts) {
   if (!r.ok) { const e = new Error(body.error || ("HTTP " + r.status)); e.body = body; e.status = r.status; throw e; }
   return body;
 }
-function post(path, data) {
+function post(path, data, signal) {
   return call(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Portal-Token": meta("portal-token")},
-                     body: JSON.stringify(data || {})});
+                     body: JSON.stringify(data || {}), signal});
 }
 async function confirmedPost(path, data) {
   try {
@@ -1172,6 +1172,54 @@ function placementEditor(card, approval, viewer, save, undo) {
   return panel;
 }
 
+function diskDialog(aid, choices, done) {
+  const dialog = el("dialog", "dlg disk-only");
+  dialog.setAttribute("aria-label", "Approve only some");
+  const hint = el("p", "state"), cancel = el("button", "", "Back"), send = el("button", "deny", "Deny and plan again");
+  hint.setAttribute("aria-live", "polite");
+  dialog.append(el("h2", "", "Approve only some"),
+    el("p", "", "This plan will be denied, and a new plan with only the ticked kinds will come back here for approval."));
+  const ticks = choices.map(c => {
+    const label = el("label"), tick = el("input");
+    tick.type = "checkbox";
+    tick.value = c.kind;
+    label.append(tick, el("span", "", c.label), el("b", "", c.size));
+    dialog.append(label);
+    return tick;
+  });
+  const selected = () => ticks.filter(t => t.checked).map(t => t.value);
+  const update = () => {
+    const n = selected().length;
+    send.disabled = !n || n === ticks.length;
+    hint.textContent = n === ticks.length ? "For all kinds, use Approve." : !n ? "Tick at least one kind." : "";
+  };
+  dialog.addEventListener("change", update);
+  update();
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = e => { if (cancel.disabled) e.preventDefault(); };
+  dialog.onclose = () => { dialog.remove(); done(); };
+  send.onclick = async () => {
+    const kinds = selected();
+    send.disabled = cancel.disabled = true;
+    ticks.forEach(t => { t.disabled = true; });
+    hint.textContent = "Asking AAP for a new plan…";
+    try {
+      const result = await post("api/approvals/replan", {approval: aid, kinds}, AbortSignal.timeout(60000));
+      if (!Number.isSafeInteger(result?.job_id) || result.job_id <= 0) throw new Error();
+      location.assign(BASE + "jobs/" + result.job_id);
+    } catch (e) {
+      hint.className = "state bad";
+      hint.textContent = e.body?.error || "SA-DISK-09: Could not confirm the approval in AAP - refresh Approvals.";
+      cancel.disabled = false;
+      cancel.textContent = "Close";
+      cancel.focus();
+    }
+  };
+  dialog.append(hint, cancel, send);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 // ---- 1.92.0: Approve / Deny with one more question, in place (Sure? Yes, approve / Back) - the Approvals page's rows and the job page's box alike.
 // row: where the buttons are drawn; after(d): what follows a decision AAP took (the list read again, the job's pane asked again).
 function decider(row, aid, after) {
@@ -1182,6 +1230,11 @@ function decider(row, aid, after) {
   const approveButton = row.querySelector('[data-d="approve"]');
   const approveLabel = approveButton ? approveButton.textContent : row.dataset.approveLabel || "Approve";
   const change = row.querySelector("[data-change-placement]");
+  const some = row.querySelector("[data-disk-choices]");
+  if (some) some.onclick = () => {
+    hold(true);
+    diskDialog(aid, JSON.parse(some.dataset.diskChoices), () => { hold(false); after(null); });
+  };
   let pendingJob = Number(row.dataset.pendingJob);
   const hold = (on) => { if (box) { if (on) box.dataset.hold = "1"; else delete box.dataset.hold; } };
   const draw = () => {
@@ -1195,6 +1248,7 @@ function decider(row, aid, after) {
       b.addEventListener("click", () => confirmIt(d));
       row.append(b);
     }
+    if (some) row.append(some);
     if (change && !pendingJob) row.append(change);
     if (rep) row.append(el("span", "sp"), rep);
     row.append(msg);
@@ -1398,7 +1452,7 @@ function approvalsPage() {
       $("a-status").className = "status bad";
       return;
     }
-    if (box.querySelector(".decs .chip.s-warning")) return;      // someone is answering Sure?: the list is read again after
+    if (box.querySelector(".decs .chip.s-warning") || document.querySelector("dialog.disk-only[open]")) return;      // someone is answering Sure?: the list is read again after
     const list = r.approvals || [];
     if (typeof r.approver === "boolean") approver = r.approver;
     const mineN = list.filter((a) => a.may_decide).length;
@@ -1456,6 +1510,12 @@ function approvalsPage() {
         row.dataset.savedJob = a.deploy_plan?.saved_job || "";
         if (a.deploy_plan?.saved_job) row.dataset.approveLabel = "Approve with the new placement";
         if (a.deploy_plan?.placement?.done === false) row.dataset.pendingJob = a.deploy_plan.placement.job;
+        if (a.workflow === "Disk - clean up (approved)" && a.action === "disk_cleanup" && a.plan?.disk_choices?.length) {
+          const some = el("button", "", "Approve only some...");
+          some.type = "button";
+          some.dataset.diskChoices = JSON.stringify(a.plan.disk_choices);
+          row.append(some);
+        }
         decider(row, a.id, () => load());
         act.append(row);
       } else {

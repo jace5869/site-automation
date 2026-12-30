@@ -18,6 +18,10 @@
 ## The portal sends target, report_job, finding_id and portal_requested_by; the playbook checks them again.
 
 # ---- disk_cleanup --------------------------------------------------------------------------------
+## Plan only these kinds (tmp, dnf, journal, rotated, crash, audit). An empty list includes every
+## kind.
+# disk_cleanup_only: []
+
 ## Keep at least this many days of archived persistent journals.
 # disk_cleanup_journal_days: 30
 

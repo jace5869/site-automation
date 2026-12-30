@@ -11,7 +11,7 @@ def _size(n):
         n /= 1024.0
 
 
-def disk_cleanup_result(stdout, rules, finding, job, phase, check=False):
+def disk_cleanup_result(stdout, rules, finding, job, phase, check=False, only=None):
     data = finding["data"]
     mount, warn = data["mount"], int(data.get("warn") or 0)
     kinds, tmp, rows, left, errors, freed = [], [], [], [], [], []
@@ -69,6 +69,8 @@ def disk_cleanup_result(stdout, rules, finding, job, phase, check=False):
     capacity = max(1, used + avail)
     estimate = (100 * max(0, used - total) + capacity - 1) // capacity
     title = "%s %s%% used, estimated %s%% after cleanup, warning at %s%%" % (mount, before, estimate, warn)
+    if phase == "plan" and only:
+        title = "Planned with only: %s. %s" % (", ".join(only), title)
     if blocked:
         title += ". Audit kept (no forwarding evidence)"
     biggest = "Biggest files left%s" % (" (partial scan)" if partial else "")
