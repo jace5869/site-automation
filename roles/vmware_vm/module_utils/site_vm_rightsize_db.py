@@ -21,6 +21,7 @@ except ImportError:
 COMPONENT = "vm_rightsize"
 SCHEMA_VERSION = 1
 TABLE = "vm_rightsize_result"
+RUN_TABLE = "vm_rightsize_run"
 STALE_HOURS = 36
 ROW_LIMIT = 1000
 LANES = ("back", "add", "check", "held", "wait", "none")
@@ -90,18 +91,21 @@ CREATE = """CREATE TABLE IF NOT EXISTS vm_rightsize_result (
   reason TEXT NOT NULL,
   detail_json MEDIUMTEXT,
   run_id CHAR(36) NOT NULL,
-  run_at DATETIME NOT NULL,
+  run_at DATETIME(6) NOT NULL,
   PRIMARY KEY (vc_uuid, vm_key),
   KEY vm_rs_run (run_at),
   KEY vm_rs_step (next_step, cluster)
 ) """ + db.TABLE_OPTS
 
+CREATE_RUN = """CREATE TABLE IF NOT EXISTS vm_rightsize_run (
+  vc_uuid VARCHAR(64) NOT NULL,
+  run_at DATETIME(6) NOT NULL,
+  run_id CHAR(36) NOT NULL,
+  PRIMARY KEY (vc_uuid)
+) """ + db.TABLE_OPTS
+
 INSERT_SQL = (
     "INSERT INTO " + TABLE + " (" + ",".join(COLUMNS) + ") VALUES (" + ",".join(["%s"] * len(COLUMNS)) + ")"
-)
-
-UPSERT_SQL = INSERT_SQL + " AS incoming ON DUPLICATE KEY UPDATE " + ",".join(
-    "%s=incoming.%s" % (c, c) for c in COLUMNS[2:]
 )
 
 
@@ -120,12 +124,12 @@ def _check_version(cur, required):
 
 
 def schema(conn, create, require_version=False):
-    """Check or create vm_rightsize_result and its schema_version row.
+    """Readers only need the result table. Writers also create the per-vCenter run table.
     Version row is inserted first so an interrupted CREATE never leaves an unversioned table."""
     cur = conn.cursor()
     cur.execute(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (%s,%s)",
-        (TABLE, "schema_version"),
+        "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (%s,%s,%s)",
+        (TABLE, RUN_TABLE, "schema_version"),
     )
     tables = {r[0] for r in cur.fetchall()}
     if TABLE in tables and "schema_version" not in tables:
@@ -144,8 +148,10 @@ def schema(conn, create, require_version=False):
             conn.commit()
         if TABLE not in tables:
             cur.execute(CREATE)
+        if RUN_TABLE not in tables:
+            cur.execute(CREATE_RUN)
         conn.commit()
-    return TABLE in tables or create, create and (TABLE not in tables or not version)
+    return TABLE in tables or create, create and (TABLE not in tables or RUN_TABLE not in tables or not version)
 
 
 def _fnum(value):
@@ -170,17 +176,17 @@ def _inum(value):
 def _parse_utc(value):
     if isinstance(value, dt.datetime):
         if value.tzinfo is not None:
-            return value.astimezone(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
-        return value.replace(microsecond=0)
+            return value.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        return value
     text = str(value or "").strip()
     if text:
         if text.endswith("Z"):
             text = text[:-1] + "+00:00"
         parsed = dt.datetime.fromisoformat(text)
         if parsed.tzinfo is not None:
-            return parsed.astimezone(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
-        return parsed.replace(microsecond=0)
-    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
+            return parsed.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        return parsed
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
 
 def classify_source(stats, verdict=""):
@@ -284,14 +290,8 @@ def classify_next_step(vm, size, opts=None):
     return "none", verdict
 
 
-def _vm_key(vm):
-    uid = str(vm.get("vm_uuid") or "").strip()
-    if uid:
-        return uid[:128]
-    moid = str(vm.get("moid") or "").strip()
-    if moid:
-        return ("moid:" + moid)[:128]
-    return ("name:" + str(vm.get("name") or "").strip())[:128]
+def has_vm_uuids(vms):
+    return all(str(vm.get("vm_uuid") or "").strip() for vm in vms or ())
 
 
 def _vc_key(vm, vc_uuids=None):
@@ -368,8 +368,8 @@ def row_from_vm(vm, run_id, run_at, opts=None, vc_uuids=None):
     }
     return (
         _vc_key(vm, vc_uuids),
-        _vm_key(vm),
-        str(vm.get("vm_uuid") or "")[:64],
+        str(vm["vm_uuid"]).strip()[:128],
+        str(vm["vm_uuid"]).strip()[:64],
         str(vm.get("moid") or "")[:64],
         str(vm.get("vcenter") or "")[:255],
         str(vm.get("datacenter") or "")[:255],
@@ -419,12 +419,12 @@ def row_from_vm(vm, run_id, run_at, opts=None, vc_uuids=None):
     )
 
 
-def write_results(conn, vms, vcenters, run_at, opts=None, replace_vcenters=True, vc_uuids=None, run_id=None, create=False):
-    """Serialize schema checks and all vCenters in one run, including restricted upserts."""
+def write_results(conn, vms, vcenters, run_at, opts=None, vc_uuids=None, run_id=None, create=False):
+    """Replace each successfully read vCenter only for a newer full run."""
     ts = _parse_utc(run_at)
     rid = str(run_id or uuid.uuid4())[:36]
     ok_names = {str(v.get("name") or "") for v in (vcenters or ()) if v.get("ok")}
-    if not ok_names:
+    if not ok_names or not has_vm_uuids(vms):
         return 0
     vc_map = dict(vc_uuids or {})
     selected = [vm for vm in (vms or ()) if vm.get("vcenter") in ok_names]
@@ -442,13 +442,21 @@ def write_results(conn, vms, vcenters, run_at, opts=None, replace_vcenters=True,
             raise SchemaMismatch("missing right-sizing table")
         current = set()
         for key in sorted(keys):
-            cur.execute("SELECT MAX(run_at) FROM " + TABLE + " WHERE vc_uuid=%s", (key,))
-            latest = cur.fetchone()[0]
-            if latest is not None and _parse_utc(latest) > ts:
+            cur.execute("SELECT run_at FROM " + RUN_TABLE + " WHERE vc_uuid=%s", (key,))
+            latest = cur.fetchone()
+            legacy = latest is None
+            if legacy:
+                # Legacy rows can span several runs. Keep the ID belonging to MAX(run_at).
+                cur.execute("SELECT run_at,run_id FROM " + TABLE + " WHERE vc_uuid=%s ORDER BY run_at DESC LIMIT 1", (key,))
+                latest = cur.fetchone()
+            if latest and _parse_utc(latest[0]) >= ts:
+                if legacy:
+                    cur.execute("INSERT INTO vm_rightsize_run (vc_uuid,run_at,run_id) VALUES (%s,%s,%s)",
+                                (key, latest[0], latest[1]))
                 continue
             current.add(key)
-            if replace_vcenters:
-                cur.execute("DELETE FROM " + TABLE + " WHERE vc_uuid=%s", (key,))
+            cur.execute("REPLACE INTO vm_rightsize_run (vc_uuid,run_at,run_id) VALUES (%s,%s,%s)", (key, ts, rid))
+            cur.execute("DELETE FROM " + TABLE + " WHERE vc_uuid=%s", (key,))
         dedup = {}
         for vm in selected:
             if _vc_key(vm, vc_map) in current:
@@ -456,7 +464,7 @@ def write_results(conn, vms, vcenters, run_at, opts=None, replace_vcenters=True,
                 dedup[row[:2]] = row
         rows = list(dedup.values())
         for i in range(0, len(rows), 500):
-            cur.executemany(INSERT_SQL if replace_vcenters else UPSERT_SQL, rows[i:i + 500])
+            cur.executemany(INSERT_SQL, rows[i:i + 500])
         conn.commit()
         return len(rows)
     except Exception:
@@ -470,7 +478,7 @@ def write_results(conn, vms, vcenters, run_at, opts=None, replace_vcenters=True,
 
 
 def read_results(conn):
-    """Count before limiting so an omitted namesake still blocks a name-only Hide."""
+    """Count all results before limiting the rows sent to the portal."""
     cur = conn.cursor()
     cur.execute("SET SESSION MAX_EXECUTION_TIME=3000")
     present, _ = schema(conn, create=False)
@@ -481,8 +489,8 @@ def read_results(conn):
     fields = ("rules", "lane_reason", "why", "notes", "doubts")
     projection = ["r." + c for c in columns] + ["JSON_EXTRACT(r.detail_json,'$.%s')" % f for f in fields]
     cur.execute(
-        "SELECT " + ",".join(projection) + ",p.namesakes,p.total FROM ("
-        "SELECT vc_uuid,vm_key,COUNT(*) OVER (PARTITION BY vc_uuid,LOWER(name)) AS namesakes,"
+        "SELECT " + ",".join(projection) + ",p.total FROM ("
+        "SELECT vc_uuid,vm_key,"
         "COUNT(*) OVER () AS total FROM " + TABLE + " ORDER BY vc_uuid,name,vm_key LIMIT %s"
         ") p JOIN " + TABLE + " r USING (vc_uuid,vm_key) ORDER BY r.vc_uuid,r.name,r.vm_key", (ROW_LIMIT,))
     out = []
@@ -490,8 +498,8 @@ def read_results(conn):
     total = 0
     for raw in cur.fetchall():
         rec = dict(zip(columns, raw))
-        rec["namesakes"], total = raw[-2:]
-        rec["detail"] = {k: json.loads(v) for k, v in zip(fields, raw[len(columns):-2]) if v is not None}
+        total = raw[-1]
+        rec["detail"] = {k: json.loads(v) for k, v in zip(fields, raw[len(columns):-1]) if v is not None}
         ra = _parse_utc(rec["run_at"])
         rec["run_at"] = ra
         if newest is None or ra > newest:

@@ -170,7 +170,9 @@ vm_aria_days: 30                         # 2, 7, 30, 60 or 90 days
 vm_rightsize_db: true                    # read stored 5-minute values with an optional Report database credential (SELECT only)
 vm_rightsize_db_days: 60                 # rolling window, capped at vm_metrics_point_days unless retention is unlimited
 vm_rightsize_db_write: true              # save per-VM right-sizing results in the report database (vm_rightsize_result) for the VI & NetApp tab when a Report database credential is attached
+                                         # Only full runs with every VM's instance UUID update the tab.
 vm_rightsize_db_create: true             # first run creates vm_rightsize_result and registers vm_rightsize in schema_version (false = DBA creates the table by hand)
+                                         # Also creates vm_rightsize_run to track the last full run per vCenter, even with zero VMs.
 vm_rightsize_days: 30                    # days of history (at most 30: what vCenter keeps of 2-hour averages)
 vm_rightsize_year: true                  # also each VM's busiest days of the last year (daily averages): month-end and yearly peaks - they only hold a cut back
 vm_rightsize_year_near_pts: 10           # the reason counts the days of the year within this many points of the busiest one: a pattern, or a single day

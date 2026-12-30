@@ -114,17 +114,15 @@ class SqliteRightsizeConn:
                 if q.lstrip().upper().startswith("INSERT IGNORE INTO"):
                     q = "INSERT OR IGNORE INTO" + q[len("INSERT IGNORE INTO"):]
                 q = q.replace("%s", "?")
-                norm = tuple(a.strftime("%Y-%m-%d %H:%M:%S") if isinstance(a, dt.datetime) else a for a in (args or ()))
+                norm = tuple(a.isoformat(" ") if isinstance(a, dt.datetime) else a for a in (args or ()))
                 c = conn.raw.execute(q, norm)
                 self._rows = c.fetchall()
                 return c.rowcount
 
             def executemany(self, sql, rows):
                 q = sql.replace("%s", "?")
-                q = q.replace(" AS incoming ON DUPLICATE KEY UPDATE ", " ON CONFLICT(vc_uuid,vm_key) DO UPDATE SET ")
-                q = q.replace("=incoming.", "=excluded.")
                 norm_rows = [
-                    tuple(a.strftime("%Y-%m-%d %H:%M:%S") if isinstance(a, dt.datetime) else a for a in r)
+                    tuple(a.isoformat(" ") if isinstance(a, dt.datetime) else a for a in r)
                     for r in rows
                 ]
                 c = conn.raw.executemany(q, norm_rows)
@@ -267,15 +265,18 @@ class RightsizeDbAndWriterTests(unittest.TestCase):
             finally:
                 release.set()
             self.assertEqual((first.result(), second.result()), (2, 0))
-        changed = dict(new[0], name="updated")
-        rs_db.write_results(other, [changed], vc, "2026-12-31", replace_vcenters=False)
-        self.assertEqual([r["name"] for r in rs_db.read_results(reader)["rows"]], [new[1]["name"][:255], "updated"])
+        self.assertEqual([r["name"] for r in rs_db.read_results(reader)["rows"]], [new[1]["name"][:255], "new"])
+        reader.commit()
+        rs_db.write_results(other, [], vc, "2026-12-31T00:00:00.123456Z", vc_uuids={vc[0]["name"]: "vc-a"})
+        self.assertEqual(rs_db.write_results(writer, old, vc, "2026-12-31T00:00:00.123455Z"), 0)
+        self.assertEqual(rs_db.read_results(reader)["rows"], [])
 
     def test_batch_rollback_and_bounded_read(self):
         old = rs_filters.vm_rightsize([_make_vm("previous"), _make_vm("also-previous")])
         vc = [dict(name=old[0]["vcenter"], ok=True)]
         rs_db.write_results(self.db, old, vc, "2026-12-28", create=True)
         before = rs_db.read_results(self.db)
+        run = self.db.raw.execute("SELECT * FROM vm_rightsize_run").fetchall()
         # Fail after the DELETE and a successful 500-row batch.
         self.db.raw.execute("""CREATE TRIGGER stop_batch BEFORE INSERT ON vm_rightsize_result
             WHEN NEW.name='vm-0500' BEGIN SELECT RAISE(ABORT,'later batch'); END""")
@@ -284,6 +285,7 @@ class RightsizeDbAndWriterTests(unittest.TestCase):
             rs_db.write_results(self.db, vms, vc, "2026-12-29")
         self.assertFalse(self.db.locked)
         self.assertEqual(rs_db.read_results(self.db), before)
+        self.assertEqual(self.db.raw.execute("SELECT * FROM vm_rightsize_run").fetchall(), run)
         self.db.raw.execute("DROP TRIGGER stop_batch")
         name = "a'Ä" + "文" * 297
         vms[0]["name"] = name
@@ -328,7 +330,7 @@ class RightsizeDbAndWriterTests(unittest.TestCase):
         self.assertIs(save["failed_when"], False)
         self.assertNotIn("_vm_rs_db", str(report))
         vm = _make_vm("app01")
-        params = dict(vms=[vm], vcenters=[dict(name=vm["vcenter"], ok=True)], read_at="2026-12-30")
+        params = dict(vms=[vm], vcenters=[dict(name=vm["vcenter"], ok=True)], read_at="2026-12-30", unrestricted=True)
         env = dict(REPORT_DB_HOST="192.0.2.1", REPORT_DB_USER="writer", REPORT_DB_PASSWORD="test-only")
         rs_db.schema(self.db, True)
         for failure in ("port", "timeout", "down", "login", "old", "unversioned"):
@@ -442,41 +444,86 @@ class RightsizeDbAndWriterTests(unittest.TestCase):
                          ("vCenter collector + Aria Operations", "vCenter collector (16 d) + Aria Operations (44 d), 2 Aria days left out"))
         self.assertEqual(rs_db.source_words("none", 0, 0, 2, 0, 7), ("No history", "No history (2 of 7 d)"))
 
-    def test_replace_full_vs_filtered_and_older(self):
-        rs_db.schema(self.db, create=True)
-        v1 = rs_filters.vm_rightsize([_make_vm("vm-1"), _make_vm("vm-2")])
-        vc = [{"name": "sitea-vc01.corp.example.mil", "ok": True}]
-        rs_db.write_results(self.db, v1, vc, "2026-12-30T05:30:00Z", replace_vcenters=True, vc_uuids={"sitea-vc01.corp.example.mil": "vc-a"})
-        self.db.raw.execute("UPDATE vm_rightsize_result SET datacenter='DC2' WHERE name='vm-2'")
+    def test_empty_run_blocks_late_results(self):
+        old = _make_vm("previous")
+        vc = [dict(name=old["vcenter"], ok=True)]
+        rs_db.write_results(self.db, [old], vc, "2026-12-27", create=True)
+        rs_db.write_results(self.db, [], vc, "2026-12-30T05:30:00.654321Z",
+                            vc_uuids={old["vcenter"]: "vc-a"}, run_id="empty")
+        self.assertEqual(rs_db.write_results(self.db, [old], vc, "2026-12-29"), 0)
+        self.assertEqual(rs_db.read_results(self.db)["rows"], [])
+        self.assertEqual(self.db.raw.execute("SELECT vc_uuid,run_at,run_id FROM vm_rightsize_run").fetchall(),
+                         [("vc-a", "2026-12-30 05:30:00.654321", "empty")])
+
+    def test_same_second_reverse_finish_and_exact_tie(self):
+        def collect(stamp):
+            with patch.object(rs_collect, "AnsibleModule") as module, patch.object(rs_collect, "HAS_PYVMOMI", True), \
+                    patch.object(rs_collect, "each_vcenter", return_value=([], [])):
+                module.return_value.params = dict(now=stamp.timestamp(), db=False, vcenters=[], validate_certs=True, days=30)
+                rs_collect.main()
+                return module.return_value.exit_json.call_args.kwargs["read_at"]
+
+        old, new = _make_vm("previous"), _make_vm("current")
+        vc = [dict(name=old["vcenter"], ok=True)]
+        stamp = dt.datetime(2026, 12, 30, 5, 30, 0, 123456, tzinfo=dt.timezone.utc)
+        earlier, later = collect(stamp.replace(microsecond=123455)), collect(stamp)
+        rs_db.write_results(self.db, [new], vc, later, create=True, run_id="winner")
+        for late in (earlier, stamp):
+            self.assertEqual(rs_db.write_results(self.db, [old], vc, late), 0)
+        self.assertEqual([(r["name"], r["run_id"], r["run_at"]) for r in rs_db.read_results(self.db)["rows"]],
+                         [("current", "winner", stamp.replace(tzinfo=None))])
+        self.assertEqual(self.db.raw.execute("SELECT run_at,run_id FROM vm_rightsize_run").fetchall(),
+                         [("2026-12-30 05:30:00.123456", "winner")])
+
+    def test_legacy_rows_seed_missing_run_and_refuse_older(self):
+        old, new = _make_vm("previous"), _make_vm("current")
+        vc = [dict(name=old["vcenter"], ok=True)]
+        rs_db.write_results(self.db, [old, new], vc, "2026-12-30", run_id="latest", create=True)
+        self.db.raw.execute("DROP TABLE IF EXISTS vm_rightsize_run")
+        self.db.raw.execute("UPDATE vm_rightsize_result SET run_at='2026-12-27 00:00:00',run_id='first' WHERE name='previous'")
         self.db.commit()
-        for key in ("datacenter", "clusters", "vms"):
-            scope = dict(datacenter=" ", clusters=[" "], vms=[" "])
-            self.assertTrue(rs_collect.normalize_scope(scope))
-            scope[key] = " DC1 " if key == "datacenter" else [" app01 "]
-            self.assertFalse(rs_collect.normalize_scope(scope))
-        # Restricted run updates vm-1 without even deleting it temporarily.
-        self.db.raw.execute("""CREATE TRIGGER prevent_delete BEFORE DELETE ON vm_rightsize_result
-            BEGIN SELECT RAISE(ABORT,'unexpected DELETE'); END""")
-        v2 = rs_filters.vm_rightsize([_make_vm("vm-1", cpu_p95=92, busy_days=4, peak=95)])
-        rs_db.write_results(self.db, v2, vc, "2026-12-30T06:00:00Z", replace_vcenters=rs_collect.normalize_scope(dict(datacenter=" DC1 ")))
-        rows = {r["name"]: r for r in rs_db.read_results(self.db)["rows"]}
-        self.assertEqual(set(rows), {"vm-1", "vm-2"})
-        self.assertEqual(rows["vm-1"]["next_step"], "add")
-        self.assertEqual(rows["vm-2"]["datacenter"], "DC2")
-        for full in (True, False):
-            self.assertEqual(rs_db.write_results(self.db, v1, vc, "2026-12-30T05:55:00Z", replace_vcenters=full), 0)
-        self.assertEqual({r["name"]: r for r in rs_db.read_results(self.db)["rows"]}, rows)
-        self.db.raw.execute("DROP TRIGGER prevent_delete")
-        # Full run removes vm-2 even without an explicit UUID map.
-        rs_db.write_results(self.db, v2, vc, "2026-12-30T07:00:00Z", replace_vcenters=True)
-        rows2 = {r["name"]: r for r in rs_db.read_results(self.db)["rows"]}
-        self.assertEqual(set(rows2), {"vm-1"})
+        before = rs_db.read_results(self.db)
+        self.assertEqual(before["total"], 2)
+        for stamp in ("2026-12-29", "2026-12-30"):
+            self.assertEqual(rs_db.write_results(self.db, [old], vc, stamp, create=True), 0)
+        self.assertEqual(rs_db.read_results(self.db), before)
+        self.assertEqual(self.db.raw.execute("SELECT vc_uuid,run_at,run_id FROM vm_rightsize_run").fetchall(),
+                         [("vc-a", "2026-12-30 00:00:00", "latest")])
+
+    def test_full_then_restricted_or_missing_uuid_keeps_snapshot(self):
+        vms = rs_filters.vm_rightsize([_make_vm("vm-1"), _make_vm("vm-2", moid="vm-2")])
+        vc = [dict(name=vms[0]["vcenter"], ok=True)]
+        env = dict(REPORT_DB_HOST="192.0.2.1", REPORT_DB_USER="writer", REPORT_DB_PASSWORD="test-only")
+        params = dict(vms=vms, vcenters=vc, read_at="2026-12-28", unrestricted=True)
+        with patch.object(report_db, "HAS_PYMYSQL", True), patch.object(report_db, "connect", return_value=(self.db, "")) as connect:
+            self.assertEqual(rs_mod.save_results(params, env)["written"], 2)
+            before = rs_db.read_results(self.db)
+            changes = self.db.raw.total_changes
+            changed = dict(vms[0], name="renamed")
+            for key in ("datacenter", "clusters", "vms", "missing_uuid"):
+                with self.subTest(key=key):
+                    scope = dict(datacenter=" ", clusters=[" "], vms=[" "])
+                    self.assertTrue(rs_collect.normalize_scope(scope))
+                    batch = [changed]
+                    if key == "missing_uuid":
+                        batch.append(dict(vms[1], vm_uuid=""))
+                    else:
+                        scope[key] = " DC1 " if key == "datacenter" else [" vm-1 "]
+                    result = rs_mod.save_results(dict(params, vms=batch, read_at="2026-12-30",
+                                                      unrestricted=rs_collect.normalize_scope(scope)), env)
+                    self.assertEqual(rs_db.read_results(self.db), before)
+                    self.assertEqual(self.db.raw.total_changes, changes)
+                    self.assertEqual(result["written"], 0)
+                    self.assertEqual(result["notice"], "The Right-sizing tab keeps the results of the last full run.")
+            connect.assert_called_once()
+            self.assertEqual(rs_mod.save_results(dict(params, vms=[changed], read_at="2026-12-29"), env)["written"], 1)
+            self.assertEqual([r["name"] for r in rs_db.read_results(self.db)["rows"]], ["renamed"])
 
     def test_writer_module_check_skip_and_safe_warning(self):
         vms = rs_filters.vm_rightsize([_make_vm("vm-a")])
         vc = [{"name": "sitea-vc01.corp.example.mil", "ok": True}]
         params = dict(vms=vms, vcenters=vc, vc_uuids={"sitea-vc01.corp.example.mil": "vc-a"},
-                      read_at="2026-12-30T05:30:00Z", opts={}, create=True, replace_vcenters=True, timeout=10)
+                      read_at="2026-12-30T05:30:00Z", opts={}, create=True, unrestricted=True, timeout=10)
         # Missing creds -> skipped cleanly
         r0 = rs_mod.save_results(params, {})
         self.assertTrue(r0["skipped"])
@@ -576,7 +623,21 @@ class RightsizeReaderTests(unittest.TestCase):
                         dict(kind="vm", mode="hide", name="unique", where=vc1 + " · PROD")])
         rules = [dict(scope="prefix", what="vm", value="sa", mode="hide")]
         doc = reader.read(hide_choices=dict(entries=entries, rules=rules))
-        self.assertEqual([v["vm_uuid"] for v in doc["vms"]], ["b"])
+        self.assertEqual([v["vm_uuid"] for v in doc["vms"]], ["b", "d"])
+
+    def test_hide_requires_ref_across_matching_short_names(self):
+        vcs = ["vc1.a.example.mil", "vc1.b.example.mil"]
+        vms = [_make_vm("app01", vcenter=vc, vc_uuid=vc, moid="vm-1") for vc in vcs]
+        rs_db.write_results(self.conn_fn(), vms, [dict(name=vc, ok=True) for vc in vcs], "2026-12-30", create=True)
+        reader = ops_rightsize.RightsizeReader(self.conn_fn)
+        entries = [dict(kind="vm", mode="hide", name="app01", where="vc1 · PROD")]
+        self.assertEqual(len(reader.read(hide_choices=dict(entries=entries))["vms"]), 2)
+        entries.append(dict(kind="vm", mode="hide", ref=vcs[0] + ":vm-1"))
+        self.assertEqual([v["vcenter"] for v in reader.read(hide_choices=dict(entries=entries))["vms"]], vcs[1:])
+        rules = [dict(scope="prefix", what="vm", value="app", mode="hide")]
+        entries.append(dict(kind="vm", mode="show", ref=vcs[1] + ":vm-1"))
+        doc = reader.read(hide_choices=dict(entries=entries, rules=rules))
+        self.assertEqual([v["vcenter"] for v in doc["vms"]], vcs[1:])
 
     def test_same_cluster_different_reports_and_limits(self):
         vc1, vc2 = "vc1.corp.example.mil", "vc2.corp.example.mil"

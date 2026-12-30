@@ -378,7 +378,7 @@ draws the lines into each page.
 | `vm_heat_point` | 1.65.0: one row per run and cluster - its CPU and memory used; the hosts not OK (*The heat grid's points*) |
 | `vm_metric_aria_day` | [Aria VM history](#aria-vm-history) by vCenter, VM and UTC day at five-minute intervals |
 | `vm_metric_day` | [VM performance history](#vm-performance-history) by vCenter, VM, UTC day and interval |
-| `vm_rightsize_result` | [VM right-sizing results](#vm-right-sizing-results) for the VI & NetApp Right-sizing tab |
+| `vm_rightsize_result`, `vm_rightsize_run` | [VM right-sizing results](#vm-right-sizing-results) and last full run per vCenter |
 | `vm_watch_email_state` | 1.118.8: one row per outage watch template - its last email (*The outage watch's last email*) |
 | `insights_v_service`, `_volume`, `_process`, `_lifecycle`, `_quality` | A row per run and node, a column per figure of that set |
 | `insights_v_labelled` | The figures with an item: outcomes, categories, backlog age, hot CIs |
@@ -1672,13 +1672,16 @@ attached. Component `vm_rightsize` uses `schema_version` version 1. The **Right-
 **Operations > VI & NetApp** reads this table live (`GET /api/ops/rightsize`) and marks results older
 than 36 hours as stale.
 
-Each run replaces saved rows for every vCenter it read completely (or only matching VMs on a filtered
-cluster/VM run) inside one transaction using `DELETE` + `INSERT` (MySQL 8.4 safe, no deprecated
-`VALUES()` upsert syntax). If the credential is missing or the write fails, the email/workbook report
-still succeeds and logs **SA-RIGHT-02** with a redacted reason.
+Only a full run with an instance UUID for every VM updates the tab. A restricted run or a missing
+UUID leaves the last full results in place and prints one job line. The report still runs as usual.
+For each vCenter read successfully, the writer replaces the results and records the run in
+`vm_rightsize_run` in one transaction, even if no VMs are powered on. A run with an earlier or equal
+start time cannot replace those results. On the first write to an older database, the newest saved
+row supplies the previous run time. A write failure logs **SA-RIGHT-02** without failing the report.
 
 Settings: `vm_rightsize_db_write` (default `true`) turns saving on or off; `vm_rightsize_db_create`
-(default `true`) creates the table and version row on the first run.
+(default `true`) creates missing tables and the version row. With creation off, add the run table
+and its writer grant before the next full run. The portal only needs to read the result table.
 
 ```sql
 CREATE TABLE IF NOT EXISTS vm_rightsize_result (
@@ -1730,13 +1733,20 @@ CREATE TABLE IF NOT EXISTS vm_rightsize_result (
   reason TEXT NOT NULL,
   detail_json MEDIUMTEXT,
   run_id CHAR(36) NOT NULL,
-  run_at DATETIME NOT NULL,
+  run_at DATETIME(6) NOT NULL,
   PRIMARY KEY (vc_uuid, vm_key),
   KEY vm_rs_run (run_at),
   KEY vm_rs_step (next_step, cluster)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE IF NOT EXISTS vm_rightsize_run (
+  vc_uuid VARCHAR(64) NOT NULL,
+  run_at DATETIME(6) NOT NULL,
+  run_id CHAR(36) NOT NULL,
+  PRIMARY KEY (vc_uuid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 INSERT IGNORE INTO schema_version (component, version, applied_at) VALUES ('vm_rightsize', 1, UTC_TIMESTAMP());
 GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_rightsize_result TO 'report_writer'@'%';
+GRANT SELECT, INSERT, DELETE ON site_reports.vm_rightsize_run TO 'report_writer'@'%';
 GRANT SELECT ON site_reports.vm_rightsize_result TO 'report_reader'@'%';
 ```
 

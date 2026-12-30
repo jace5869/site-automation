@@ -475,14 +475,18 @@ Check only can be repeated after correcting the cause.
 ### The VM right-sizing report
 
 *VM - right-sizing report* (`playbooks/vm_rightsizing_report.yml`) compares every powered-on VM's vCPUs and memory
-with vCenter's statistics. It needs only the VMware vCenter credential. It makes no changes and never logs in to a guest.
+with vCenter's statistics. It needs only the VMware vCenter credential. It never changes a VM or logs in to a guest.
+
+The **Right-sizing** tab uses the [last full report](REPORT_DATABASE.md#vm-right-sizing-results).
+A restricted run or a VM without an instance UUID leaves the tab unchanged. The job prints one line
+and still produces the report. Direct Hide and Show entries require a VM reference. Prefix rules still use names.
 
 **Memory is the less certain part. Never resize databases or Java on this report alone.** Active memory tells you
 what the guest touched recently. Check the application's own settings and use inside the guest.
 
 With an optional **Report database** credential (reader or writer), the report reads the last 60 days of
 [stored samples](#vm-performance-history) in batches. It matches powered-on VMs by the vCenter and VM instance
-UUIDs. It only selects data, even with a writer login. Each VM needs seven full days of usable five-minute CPU
+UUIDs. History is read-only. Each VM needs seven full days of usable five-minute CPU
 values (7 × 288 samples), including at least half the expected samples in the last three days (432 of 864).
 For a shorter window, half of that window must be present. Gaps add no time. A VM with too few samples
 or an ambiguous or missing UUID stays on vCenter history. The 30-minute and two-hour backfill never enters a

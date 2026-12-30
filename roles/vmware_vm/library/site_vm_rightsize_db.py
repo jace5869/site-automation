@@ -25,14 +25,15 @@ options:
   vc_uuids: {description: Map of vCenter name to instance UUID., type: dict, default: {}}
   read_at: {description: UTC ISO timestamp when the report read vCenter., type: str, default: ''}
   opts: {description: Right-sizing options used for classification., type: dict, default: {}}
-  create: {description: Create vm_rightsize_result and its schema_version row when missing., type: bool, default: true}
-  replace_vcenters: {description: Replace all saved rows for each successfully read vCenter., type: bool, default: true}
+  create: {description: Create the result and run tables and the schema_version row when missing., type: bool, default: true}
+  unrestricted: {description: The report covered the full scope., type: bool, required: true}
   timeout: {description: Report database connect/read timeout in seconds., type: raw, default: 10}
 author: site automation
 '''
 
 RETURN = r'''
-skipped: {description: True when no Report database credential was attached., type: bool, returned: always}
+skipped: {description: True when the report cannot update the tab., type: bool, returned: always}
+notice: {description: Job line explaining why the last full run is kept., type: str, returned: when scope or UUIDs prevent saving}
 written: {description: Number of VM rows saved., type: int, returned: always}
 warning: {description: Redacted SA-RIGHT-02 warning if saving failed, else empty., type: str, returned: always}
 '''
@@ -73,6 +74,9 @@ def _warn(reason):
 def save_results(p, env, check_mode=False):
     conn = None
     try:
+        if not p.get("unrestricted") or not store.has_vm_uuids(p.get("vms")):
+            return dict(changed=False, skipped=True, written=0, warning="",
+                        notice="The Right-sizing tab keeps the results of the last full run.")
         params = _db_params(env, p.get("timeout"))
         if params is None:
             return dict(changed=False, skipped=True, written=0, warning="")
@@ -91,7 +95,6 @@ def save_results(p, env, check_mode=False):
             p.get("vcenters") or [],
             p.get("read_at") or "",
             opts=p.get("opts") or {},
-            replace_vcenters=bool(p.get("replace_vcenters", True)),
             vc_uuids=p.get("vc_uuids") or {},
             create=bool(p.get("create", True)),
         )
@@ -122,7 +125,7 @@ def main():
             read_at=dict(type="str", default=""),
             opts=dict(type="dict", default={}),
             create=dict(type="bool", default=True),
-            replace_vcenters=dict(type="bool", default=True),
+            unrestricted=dict(type="bool", required=True),
             timeout=dict(type="raw", default=10),
         ),
         supports_check_mode=True,

@@ -71,10 +71,9 @@ def _fmt_run_time(ts_utc, zone_name):
 def _live_index(live_doc):
     """Build lightweight lookups for center, cluster load, service, priority, host_id, and vm_ref."""
     clusters = {}
-    names = {}
     vms_by_moref = {}
     if not isinstance(live_doc, dict):
-        return clusters, names, vms_by_moref
+        return clusters, vms_by_moref
 
     vm_meta = live_doc.get("vmware") or {}
     for cl in (vm_meta.get("clusters") or ()):
@@ -119,7 +118,6 @@ def _live_index(live_doc):
                     if not isinstance(v, dict):
                         continue
                     vid = str(v.get("id") or "")
-                    vname = str(v.get("name") or "")
                     vm_ref = (vc_id + ":" + quote(vid, safe="")) if (vc_id and vid) else ""
                     meta = {
                         "site": hsite,
@@ -133,13 +131,10 @@ def _live_index(live_doc):
                     }
                     if vc_name and vid:
                         vms_by_moref[(vc_name.lower(), vid)] = meta
-                    if vc_name and vname:
-                        key = (vc_name.lower(), vname.lower())
-                        names[key] = names.get(key, 0) + 1
-    return clusters, names, vms_by_moref
+    return clusters, vms_by_moref
 
 
-def _resolve_hide(rec, vm_ref, hide_choices, today, unique):
+def _resolve_hide(rec, vm_ref, hide_choices, today):
     """Return ('', ''), ('hide', reason), ('ignore', reason), or ('show', reason) respecting exceptions."""
     if not isinstance(hide_choices, dict):
         return "", ""
@@ -154,7 +149,6 @@ def _resolve_hide(rec, vm_ref, hide_choices, today, unique):
 
     name = str(rec.get("name") or "")
     vcenter = str(rec.get("vcenter") or "")
-    vc_short = vcenter.split(".")[0]
     vc_uuid = str(rec.get("vc_uuid") or "")
     vm_key = str(rec.get("vm_key") or "")
     vm_uuid = str(rec.get("vm_uuid") or "")
@@ -169,21 +163,12 @@ def _resolve_hide(rec, vm_ref, hide_choices, today, unique):
                 refs.add(vc_uuid + ":" + key)
 
     # 1. Direct entry wins (including mode="show" never-hide exception over a rule).
-    fallback = None
     for e in entries:
         if not isinstance(e, dict) or e.get("kind") != "vm" or not active(e):
             continue
         eref = str(e.get("ref") or "")
-        if eref:
-            if eref in refs:
-                return str(e.get("mode") or ""), str(e.get("reason") or "")
-            continue
-        where = str(e.get("where") or "").split(" · ", 1)[0].strip().casefold()
-        if (unique and where and where in (vcenter.casefold(), vc_short.casefold())
-                and name and str(e.get("name") or "").casefold() == name.casefold()):
-            fallback = str(e.get("mode") or ""), str(e.get("reason") or "")
-    if fallback:
-        return fallback
+        if eref and eref in refs:
+            return str(e.get("mode") or ""), str(e.get("reason") or "")
 
     # 2. Prefix rules matching VM names.
     for r in rules:
@@ -394,7 +379,7 @@ class RightsizeReader:
             return self._base("empty", EMPTY_MESSAGE, now=now_ts)
 
         today = dt.datetime.fromtimestamp(now_ts, _tz(self.zone)).date().isoformat()
-        live_cl, live_names, live_vm_moref = _live_index(live_doc)
+        live_cl, live_vm_moref = _live_index(live_doc)
         limits = ((live_doc or {}).get("vmware") or {}).get("limits") or {}
         cpu_limit = (limits.get("cpu") or [None])[0]
         rows = res["rows"]
@@ -410,8 +395,7 @@ class RightsizeReader:
             vc = str(rec.get("vcenter") or "")
             moref = str(rec.get("vm_moref") or "")
             vm_info = live_vm_moref.get((vc.lower(), moref), {})
-            unique = rec["namesakes"] == 1 and live_names.get((vc.lower(), name.lower()), 0) <= 1
-            mode, _reason = _resolve_hide(rec, vm_info.get("vm_ref"), hide_choices, today, unique)
+            mode, _reason = _resolve_hide(rec, vm_info.get("vm_ref"), hide_choices, today)
             if mode == "hide":
                 hidden_count += 1
                 continue

@@ -130,10 +130,16 @@
     read_at: "{{ _vm_rs_read.read_at | default('') }}"
     opts: "{{ _vm_rs_opts | combine({'db_days': vm_rightsize_db_days | int}) }}"
     create: "{{ vm_rightsize_db_create | bool }}"
-    replace_vcenters: "{{ _vm_rs_read.unrestricted | default(false) }}"
+    unrestricted: "{{ _vm_rs_read.unrestricted | default(false) }}"
     timeout: "{{ vm_metrics_db_timeout | int }}"
+  register: _vm_rs_db
   failed_when: false
   when: vm_rightsize_db_write | bool
+
+- name: VMware | right-sizing tab
+  ansible.builtin.debug:
+    msg: "{{ _vm_rs_db.notice }}"
+  when: _vm_rs_db.notice is defined
 
 - name: VMware | ACT made its review
   ansible.builtin.assert:

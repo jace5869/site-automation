@@ -568,7 +568,7 @@ def main():
     module.exit_json(changed=False, vms=vms, not_checked=skipped, notes=notes, info=info, vc_uuids=vc_uuids, unrestricted=unrestricted,
                      days=min([part["days"] for _, part in done] or [p["days"]]),
                      interval=max([part["interval"] or 0 for _, part in done] or [0]), vcenters=statuses,
-                     read_at=datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                     read_at=datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
 
 
 if __name__ == "__main__":
