@@ -1313,7 +1313,11 @@ class Gate2CutTests(unittest.TestCase):
         for row, cond in [(r, "aggr_capacity") for r in doc["netapp"]["aggregates"]] + [(r, "vol_health") for r in doc["netapp"]["volumes"]] + [(r, "node_health") for r in doc["netapp"]["nodes"]]:
             if row["sev"] in ("crit", "warn"):
                 want = "P1" if row["sev"] == "crit" else "P2"
-                hits = [a for a in by_cond.get(cond, ()) if (row.get("name") or row.get("node")) in a["title"] and a["pri"] == want]
+                pool = list(by_cond.get(cond, ()))
+                if cond == "vol_health":
+                    # 1.204.0: a volume's snapshot finding is its own alert (vol_snapshot); the row shows the worse of the two
+                    pool += by_cond.get("vol_snapshot", ())
+                hits = [a for a in pool if (row.get("name") or row.get("node")) in a["title"] and a["pri"] == want]
                 if cond == "vol_health" and row.get("alert_sev") not in ("crit", "warn"):
                     # red only because of an offline LUN: that LUN's own P1 is the alert, never a second one for the volume
                     hits = [a for a in by_cond.get("lun_state", ()) if row["name"] in a["title"]]
@@ -1445,20 +1449,20 @@ class Gate2CutTests(unittest.TestCase):
         self.assertEqual(sp.Config({"PORTAL_DATA": self.tmp, "PORTAL_REPORTS": self.tmp, "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "tok",
                                     "PORTAL_PATH": "/portal/"}).wall_opts["alarm_info"], [])
 
-    def test_gate3_no_ack_no_snooze_anywhere(self):
+    def test_gate3_no_snooze_no_old_alert_state_anywhere(self):
+        # 1.204.0 brought Acknowledge (on the shared hide list, tests/test_ops_attn_1204.py); the old alert state stays gone
         code = ("roles/site_portal_stack/files/static/vi-netapp.js", "roles/site_portal_stack/files/static/vi-netapp.css",
                 "roles/site_portal_stack/files/site_portal.py", "roles/site_portal_stack/files/ops_model.py",
                 "roles/site_portal_stack/files/ops_glance.py",
                 "roles/site_portal_stack/defaults/main.yml", "roles/site_portal_stack/tasks/main.yml",
                 "tests/test_no_side_scroll.py")
-        allowed = ("no acknowledge", "acknowledge comes in a later release", "read-only alerts", "no ack/snooze", "no snooze",
-                   "alerts read-only: no ack/snooze api", "read-only alert list")
+        allowed = ("read-only alerts", "no ack/snooze", "no snooze", "alerts read-only: no ack/snooze api", "read-only alert list")
         for rel in code:
             with open(os.path.join(REPO, rel), encoding="utf-8") as fh:
                 txt = fh.read().lower()
             for ok_phrase in allowed:
                 txt = txt.replace(ok_phrase, "")
-            for bad in ("snooze", "acknowledg", "api/ops/alerts", "ops-alert-state", "ops-alert-audit", "alert-ack", "alert-undo",
+            for bad in ("snooze", "api/ops/alerts", "ops-alert-state", "ops-alert-audit", "alert-ack", "alert-undo",
                         "alert_max_snooze", "alert_rate_per_minute", "can_act_ops_alerts", "triage-strip", "vn-alert-drawer", "vn-alert-modal"):
                 self.assertNotIn(bad, txt, (rel, bad))
         with open(os.path.join(REPO, "tests/site_portal/run_portal_test.sh"), encoding="utf-8") as fh:
@@ -1473,7 +1477,11 @@ class Gate2CutTests(unittest.TestCase):
                 txt = txt.split("## 1.156.1")[0]
             self.assertNotIn("portal_ops_alert_", txt, rel)
             self.assertNotIn("/api/ops/alerts", txt, rel)
-            self.assertIn("acknowledge comes in a later release", txt, rel)
+        with open(os.path.join(REPO, "docs/SITE_PORTAL.md"), encoding="utf-8") as fh:
+            doc_txt = fh.read().lower()
+        self.assertNotIn("acknowledge comes in a later release", doc_txt)
+        self.assertNotIn("no acknowledge", doc_txt)
+        self.assertIn("there is no snooze", doc_txt)
         for gone_attr in ("OpsAlertStore", "OpsAlertAuditLog", "AlertRateLimiter", "ALERT_ACTIONS", "ALERT_STATE_UNREADABLE_BANNER"):
             self.assertFalse(hasattr(ops_model, gone_attr), gone_attr)
         self.assertFalse(hasattr(sp.Portal, "can_act_ops_alerts"))
@@ -1543,7 +1551,7 @@ class Gate2CutTests(unittest.TestCase):
         db_vol99 = {"c": "na-sitea-01", "svm": "svm1", "v": "vol1", "site": "SITEA", "aggr": "aggr1", "size": 10 * TB, "used": int(9.9 * TB), "free": int(0.1 * TB), "pct": 99.0, "st": "critical"}
         for live_v, want_sev, want_p1 in (
             (dict(vol_live, state="offline"), "crit", ["unreachable", "vol_health"]),
-            (dict(vol_live, snap_reserve=1 * GB, snap_used=2 * GB), "crit", ["unreachable", "vol_health"]),
+            (dict(vol_live, snap_reserve=1 * GB, snap_used=2 * GB), "crit", ["unreachable", "vol_snapshot"]),
             (vol_live, "unknown", ["unreachable"]),
         ):
             view_v = self._ontap_view(20, state="error", at=NOW - 300, extra={"volumes": [live_v]})

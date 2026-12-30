@@ -2676,7 +2676,7 @@ The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights,
 
 #### Alert rules (1.157.0)
 
-The alert list on **Operations → VI & NetApp** (`#overview`) is read-only in this release: no acknowledge, no snooze (acknowledge comes in a later release). An old `/data/ops-alert-state.json` is never read.
+The alert list on **Operations → VI & NetApp** (`#overview`) has no alert state of its own. **Acknowledge** and **Hide** work through the shared hide list (see *Needs attention actions*, 1.204.0); there is no snooze. An old `/data/ops-alert-state.json` is never read.
 
 - **One alert identity:** Every alert has a collision-free key (`source|sha256(full_id)|condition`; VM keys include the VM moref; LUN keys the full LUN path `volume/qtree/lun`, also for report-DB LUN readings; datastore keys the datacenter, and the expanded host row looks its datastores up by `(vCenter, datacenter, name)`).
 - **One list:** every critical or warning NetApp row (aggregate, volume including its LUN readings from the live feed or the report DB, node) is one `P1`/`P2` alert; Overview counts confirmed chains from that list.
