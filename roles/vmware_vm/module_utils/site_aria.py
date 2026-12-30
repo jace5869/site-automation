@@ -7,6 +7,7 @@ import re
 import ssl
 import threading
 import time
+import unicodedata
 from urllib.parse import urlencode, urlsplit
 
 API = dict(
@@ -77,11 +78,18 @@ def case_key(value):
     return value.upper().casefold()
 
 
+def base_key(value):
+    """Base letters only, one case: accents and dots a language adds or drops with the case do not count."""
+    text = unicodedata.normalize("NFKD", case_key(unicodedata.normalize("NFKD", value)))
+    return case_key("".join(c for c in text if not unicodedata.category(c).startswith("M")))
+
+
 def contains_secret(value, secrets):
     """Upper and lower case can match even when casefold does not."""
     folded, upper, lower, key = value.casefold(), value.upper(), value.lower(), case_key(value)
-    return any(s.casefold() in folded or s.upper() in upper or s.lower() in lower or case_key(s) in key
-               for s in secrets)
+    base = base_key(value)
+    return any(s.casefold() in folded or s.upper() in upper or s.lower() in lower or case_key(s) in key or
+               (base_key(s) and base_key(s) in base) for s in secrets)
 
 
 def redact(value, secrets):

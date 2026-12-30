@@ -215,6 +215,29 @@ class Import(unittest.TestCase):
                 for second in forms:
                     self.assertEqual(api.case_key(second(one)), key, hex(point))
 
+    def test_t2_language_case_rules(self):
+        # Turkish / Azeri and Lithuanian case rules add or drop the dot above; the base-letter compare ignores it.
+        pairs = (("SI\u0307teA-42", "sitea-42"), ("SiteA-42", "S\u0130TEA-42"), ("SITEA-42", "s\u0131tea-42"),
+                 ("S\u00ccteA-42", "si\u0307\u0300tea-42"), ("S\u012e\u0301teA-42", "s\u012f\u0307\u0301tea-42"),
+                 ("Sj\u0307\u0301teA-42", "SJ\u0301TEA-42"), ("Site\u00c5-42", "sitea\u030a-42"))
+        for password, form in pairs:
+            with self.subTest(form=form):
+                self.assertEqual(api.redact("vm " + form + " x", [password]), "[redacted]")
+                self.assertEqual(api.redact("vm " + password + " x", [form]), "[redacted]")
+        self.assertEqual(api.redact("vm-web-01", ["\u0307", "SiteA-42"]), "vm-web-01")
+
+    def test_t2_base_key_covers_every_letter(self):
+        forms = (str.upper, str.lower, str.casefold, str.swapcase, str.title)
+        for point in range(sys.maxunicode + 1):
+            if 0xD800 <= point <= 0xDFFF:
+                continue
+            char = chr(point)
+            key = api.base_key(char)
+            for first in forms:
+                one = first(char)
+                if one != char:
+                    self.assertEqual(api.base_key(one), key, hex(point))
+
     def test_t3_raw_location_before_host(self):
         password = self.env["ARIA_PASSWORD"] = "SiteA-Secret#42"
         with patch("aria_fake.PASSWORD", password):
