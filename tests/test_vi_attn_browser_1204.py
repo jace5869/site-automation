@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import unittest
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -3048,6 +3049,38 @@ class ViAttnBrowserTests(unittest.TestCase):
         self.assertTrue(cleared, "owed /api/ops read waited for in-flight hide-list read")
         self.assertGreaterEqual(ops_gets, 1, "owed /api/ops read waited for in-flight hide-list read")
         self.assertTrue(still_held, "hide-list GET must still be held back")
+
+
+    # Field issue 12/30: the panel of a host in maintenance mode (with a reason) threw in el(); on first load
+    # with that host in the address the refresh was rolled back and every tab showed "Refresh failed".
+    def _maint_host(self, api_req):
+        d = api_req("/portal/api/ops")[1]
+        hosts = [h for vc in d["vcenters"] for cl in vc["clusters"] for h in cl["hosts"]]
+        mh = next(h for h in hosts if h.get("maint_reason"))
+        return mh, "#vmware/host/" + quote(mh["id"], safe="")
+
+    def _assert_maint_panel(self, cdp, reason, label):
+        self.assertTrue(cdp.wait_js("!!(window.__viOps && window.__viOps.getData()) && !document.querySelector('.gl-sheet').hidden", timeout=15), label + ": host panel did not open")
+        self.assertFalse(cdp.js("!!document.getElementById('vn-refresh-err')"), label + ": refresh-error bar shown")
+        self.assertIn(reason, cdp.js("document.querySelector('.gl-sheet').innerText"), label + ": reason missing in panel")
+
+    def test_v1_maintenance_host_panel_on_first_load_and_after_click(self):
+        base_url, state, api_req = self._start()
+        mh, hash_ = self._maint_host(api_req)
+        cdp = self._open_cdp()
+        cdp.set_viewport(1280, 900)
+        cdp.go(base_url + "/portal/ops" + hash_)
+        self._assert_maint_panel(cdp, mh["maint_reason"], "first load")
+        self.assertEqual(cdp.js("document.querySelectorAll('.gl-toast').length"), 0, "no toast expected on a good panel")
+        # from a loaded page: plain tab first, then the host, then one refresh
+        cdp.go(base_url + "/portal/ops#vmware")
+        self.assertTrue(cdp.wait_js("!!(window.__viOps && window.__viOps.getData())", timeout=15))
+        cdp.js("location.hash = %s" % json.dumps(hash_))
+        self._assert_maint_panel(cdp, mh["maint_reason"], "after click")
+        cdp.js("window.__viOps.refresh()")
+        time.sleep(0.8)
+        self._assert_maint_panel(cdp, mh["maint_reason"], "after refresh")
+        self.assertEqual(cdp.console_errors, [], "console errors: %s" % cdp.console_errors)
 
 
 if __name__ == "__main__":

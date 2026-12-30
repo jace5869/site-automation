@@ -2843,7 +2843,7 @@
     var cpuLim = lim.cpu || [], memLim = lim.mem || [];
     var body = [];
     body.push(kvList([
-      kv("State", [sevChip(st, sevOf(st).word), h.down_age ? el("span", "num", " for " + h.down_age) : null, h.maint_reason ? el("span", null, {text: " \u00B7 " + h.maint_reason}) : null]),
+      kv("State", [sevChip(st, sevOf(st).word), h.down_age ? el("span", "num", " for " + h.down_age) : null, h.maint_reason ? el("span", null, null, {text: " \u00B7 " + h.maint_reason}) : null]),
       kv("Where", (h.site || "no center") + " \u00B7 cluster " + cl.name + " \u00B7 vCenter " + (f.vc.short || f.vc.name)),
       kv("Address", h.ip || "\u2014", {num: true}),
       kv("Build", (h.build || "\u2014") + (h.build_drift ? " \u00B7 differs from baseline " + ((d.vmware && d.vmware.build_baseline) || "") : "")),

@@ -23,6 +23,7 @@ import datetime
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -1690,6 +1691,22 @@ class ViNetAppChromeTests(unittest.TestCase):
         cdp.js("Array.from(document.querySelectorAll('.gl-menu:not([hidden]) button')).find(b => /Refresh now/.test(b.textContent)).click()")
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=5))
         self.assertEqual(cdp.js("document.querySelectorAll('.gl-read-ok').length"), 0)
+
+
+class ElCallShapeTests(unittest.TestCase):
+    def test_no_attribute_object_in_the_children_slot_of_el(self):
+        # el(tag, cls, kids, attrs): el("span", null, {text: ...}) puts the attributes in the children slot
+        # and throws in appendChild (field issue 12/30, host in maintenance mode).
+        bad = re.compile(r'\bel\("[a-z0-9]+",\s*(null|"[^"]*"),\s*\{')
+        hits = []
+        for name in sorted(os.listdir(STATIC)):
+            if not name.endswith(".js"):
+                continue
+            with open(os.path.join(STATIC, name), encoding="utf-8") as fh:
+                for n, line in enumerate(fh, 1):
+                    if bad.search(line):
+                        hits.append("%s:%d" % (name, n))
+        self.assertEqual(hits, [], "el() called with the attributes object as children: %s" % hits)
 
 
 if __name__ == "__main__":
