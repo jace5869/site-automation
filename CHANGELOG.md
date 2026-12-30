@@ -17,7 +17,8 @@
 - **Put the old size back.** The finished job offers a new request with the old sizes, with its own approval.
 - **Errors.** `SA-RESIZE-01` to `39` come from the jobs and `40` to `59` from the portal, each with one line on what to
   do. Details: [docs/VM_RESIZE.md](docs/VM_RESIZE.md).
-- **Limits.** Tested with a simulated vCenter and a stand-in AAP, not with real ones. Make the first real run with one
+- **Limits.** Tested with VMware's vCenter simulator (a VM that is off, a running VM) and a stand-in AAP, not with real
+  ones; failed starts and the way back were tested with stand-in VMs only. Make the first real run with one
   unimportant VM.
 
 **To set up**

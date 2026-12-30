@@ -310,35 +310,44 @@ def size():
 
 
 def resize():
-    """Workflow 55 runs on the guest the preceding shutdown test left off."""
+    """Workflow 55 on one VM: left off by the preceding shutdown test, then running (shut down, resized, started)."""
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from test_vm_resize_role import Role, REQ, ROW
+    from test_vm_resize_role import Role, REQ, ROW, records
 
     v = vm("DC0_C0_RP0_VM1")
     assert v.runtime.powerState == "poweredOff"
     original = v.config.hardware
-    case = Role()
-    case.setUp()
+    setx(v, runtime__faultToleranceState="notConfigured")      # vcsim leaves it out, a vCenter never does
     try:
-        WaitForTask(v.ReconfigVM_Task(vim.vm.ConfigSpec(
-            numCPUs=8, numCoresPerSocket=2, memoryMB=16384,
-            cpuAllocation=vim.ResourceAllocationInfo(limit=-1, reservation=0),
-            memoryAllocation=vim.ResourceAllocationInfo(limit=-1, reservation=0))))
-        row = dict(ROW, vc_uuid=content.about.instanceUuid, vm_uuid=v.config.instanceUuid)
-        case.req = dict(REQ, vms=[row])
-        case.data.update(req=case.req, vcsim=v._moId)
-        case.vars.update(vmware_validate_certs=False, vm_resize_task_timeout=30)
-        case.prepare()
-        case.play("apply", preview=True)
-        assert v.config.hardware.numCPU == 8 and v.config.hardware.memoryMB == 16384
-        stats, = case.play("apply")
-        result, = stats["vm_resize_result"]["results"]
-        assert (result["mode"], result["outcome"]) == ("offline", "changed"), result
-        assert v.config.hardware.numCPU == 4 and v.config.hardware.memoryMB == 8192
-        assert v.runtime.powerState == "poweredOff"
+        for mode, power in (("offline", "poweredOff"), ("shutdown", "poweredOn")):
+            WaitForTask(v.ReconfigVM_Task(vim.vm.ConfigSpec(
+                numCPUs=8, numCoresPerSocket=2, memoryMB=16384,
+                cpuAllocation=vim.ResourceAllocationInfo(limit=-1, reservation=0),
+                memoryAllocation=vim.ResourceAllocationInfo(limit=-1, reservation=0))))
+            if power == "poweredOn":
+                WaitForTask(v.PowerOnVM_Task())
+                setx(v, guest__toolsRunningStatus="guestToolsRunning")
+            case = Role()
+            case.setUp()
+            try:
+                case.req = dict(REQ, vms=[dict(ROW, vc_uuid=content.about.instanceUuid, vm_uuid=v.config.instanceUuid)])
+                case.data.update(req=case.req, api=records({}, case.req), vcsim=v._moId)
+                case.vars.update(vmware_validate_certs=False, vm_resize_task_timeout=30, vm_resize_tools_timeout=30)
+                case.prepare()
+                case.play("apply", preview=True)
+                assert v.config.hardware.numCPU == 8 and v.config.hardware.memoryMB == 16384
+                assert v.runtime.powerState == power
+                stats, = case.play("apply")
+                result, = stats["vm_resize_result"]["results"]
+                assert (result["mode"], result["outcome"], result["code"]) == (mode, "changed", ""), result
+                assert v.config.hardware.numCPU == 4 and v.config.hardware.memoryMB == 8192
+                assert v.runtime.powerState == power
+            finally:
+                case.doCleanups()
     finally:
-        case.doCleanups()
+        if v.runtime.powerState == "poweredOn":
+            WaitForTask(v.PowerOffVM_Task())
         WaitForTask(v.ReconfigVM_Task(vim.vm.ConfigSpec(numCPUs=original.numCPU,
             numCoresPerSocket=original.numCoresPerSocket, memoryMB=original.memoryMB)))
 

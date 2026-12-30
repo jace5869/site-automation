@@ -187,7 +187,7 @@ run "restart of a VM that is off: refused" fail vm_reboot.yml -e vm_names=DC0_C0
 
 # Workflow 55 uses real vcsim VM reads and reconfiguration, with fixture AAP and report responses.
 VMWARE_PORT=$port VMWARE_USER=user VMWARE_PASSWORD="$vc_pw" ANSIBLE_PLAYBOOK="$ap" "$py" "$here/vcsim.py" resize \
-    && echo "ok   - approved offline VM resize, check mode and final power" \
+    && echo "ok   - approved VM resize, a VM that is off and a running one: check mode, shutdown, size, start" \
     || { echo "FAIL - approved VM resize"; fails=$((fails + 1)); }
 
 # ---- snapshots -----------------------------------------------------------------------------------
