@@ -158,6 +158,15 @@ class VmResizeBrowserTests(unittest.TestCase):
                 cdp.set_viewport(w, 900)
                 time.sleep(0.15)
                 self.assertEqual(check_no_overflow(cdp, w), [], "%s %s %d" % (label, theme, w))
+                if label == "job-done":
+                    self.assertTrue(cdp.js("""(() => {
+                      const sizes = [...document.querySelectorAll('.rz-job-wrap table .rz-size')];
+                      return sizes.length >= 9 && sizes.some(s => s.textContent === '16 GB') &&
+                        sizes.some(s => s.textContent === '4 vCPU') &&
+                        sizes.every(s => getComputedStyle(s).whiteSpace === 'nowrap' && s.getClientRects().length === 1) &&
+                        [...document.querySelectorAll('.rz-job-wrap, .rz-tw, .rz-job-wrap table, .rz-job-wrap td')]
+                          .every(el => el.scrollWidth <= el.clientWidth + 1);
+                    })()"""), "Size wrapping or overflow at %s %d" % (theme, w))
 
     def test_full_resize_flow_in_chrome(self):
         browser = rf.find_browser()
@@ -275,7 +284,8 @@ class VmResizeBrowserTests(unittest.TestCase):
                 "artifacts": {"vm_resize_plan": plan, "site_approval_summary": job_resize.summary(plan)},
             }
             aap.jobs[wf_id + 2] = {
-                "id": wf_id + 2, "type": "job", "status": apply_status, "launch_type": "workflow",
+                "id": wf_id + 2, "type": "job", "status": apply_status, "launch_type": "workflow", "job_type": "run",
+                "summary_fields": {"source_workflow_job": {"id": wf_id}},
                 "playbook": "playbooks/vm_resize_apply.yml",
                 "artifacts": {"vm_resize_result": res_art} if with_res else {},
             }

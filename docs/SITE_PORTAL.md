@@ -485,8 +485,8 @@ replaces the file.
 
 - **Kinds of value:** `inventory_host` (a host of `portal_inventory`), `choice` (one of `values`) and `text` (`max`
   characters, and `pattern`: the whole value must match).
-- **Who asked:** the portal adds `portal_requested_by`, the person's certificate name. The job prints it, keeps it in
-  its artifact `portal_request` and, for ACT, in its report.
+- **Who asked:** the portal adds `portal_requested_by`, the person's certificate name. VM resize records it in
+  `vm_resize_plan.requested_by`. Other jobs print it and keep it in the `portal_request` artifact. ACT also includes it in its report.
 - **No braces:** a value may not hold `{{`, `{%` or `{#` (nor a look-alike of them). AAP would run them as a template.
 - **ACT gets a reference, never text.** `act_triage` sends the job that reported the finding, the host and the
   finding's id. The workflow reads the finding back from that job's artifact `site_findings` (`roles/finding_ref`), so a finding cannot be made up.

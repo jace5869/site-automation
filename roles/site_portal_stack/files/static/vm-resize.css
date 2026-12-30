@@ -346,6 +346,7 @@ table.rz-table tbody tr:hover td { background: var(--hover); }
 
 /* ---- Job page panels ---- */
 .rz-job-wrap { display: grid; gap: 12px; margin: 12px 0; min-width: 0; }
+.rz-size { white-space: nowrap; }
 .rz-step-strip {
   display: flex;
   flex-wrap: wrap;

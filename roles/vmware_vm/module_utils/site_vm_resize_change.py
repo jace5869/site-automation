@@ -27,7 +27,7 @@ class Change:
         self.target = row["new_cpu"], row["new_memory_mb"]
         self.result = outcome(row)
         self.vm = None
-        self.touched = False
+        self.touched = self.restored = False
 
     def topology(self, cfg):
         auto = bool(getattr(cfg.hardware, "autoCoresPerSocket", False))
@@ -175,17 +175,24 @@ class Change:
 
         # A start is owed even after a failed, late or cancelled resize. Only
         # an actual failed start task can authorize the one old-size write.
+        tried = False
         while restart and power == OFF:
             cfg, power, fault, lost = self.observe(end, lambda: self.vm.PowerOnVM_Task(), start=True)
             if lost and self.result["outcome"] == "changed" and size_of(cfg) != self.target:
                 self.record("failed", Refused(34, "The size changed during restart. Check the VM."))
             if fault and power == OFF:
                 put_back = self.result["outcome"] == "changed" and size_of(cfg) == self.target and self.topology(cfg)
+                tried = tried or put_back
                 self.record("failed", fault)
                 if put_back:
                     cfg, power, fault, _ = self.observe(end, lambda: self.vm.ReconfigVM_Task(spec(cfg, self.old, write=True)))
-                    if not fault and size_of(cfg) == self.old and self.topology(cfg):
-                        self.record("put_back", Refused(36, "The old size was restored. Check capacity before retrying."))
+                    self.restored = not fault and size_of(cfg) == self.old and self.topology(cfg)
+        if tried and power == ON:
+            if self.restored:
+                self.record("put_back", Refused(36, "The old size was restored. Check capacity before retrying."))
+            elif size_of(cfg) == self.target and self.topology(cfg):
+                self.record("failed", Refused(36, "The first start failed and the old size could not be put back."
+                                              " The VM now runs at the new size. Check it in vCenter."))
         require(power == self.row["power"], 34, "The power state changed. Check the VM.")
         self.finish(cfg)
 
@@ -215,5 +222,7 @@ class Change:
                 "SA-RESIZE-17", "SA-RESIZE-18", "SA-RESIZE-19", "SA-RESIZE-20", "SA-RESIZE-21",
                 "SA-RESIZE-22", "SA-RESIZE-28")
             self.record("skipped" if skip else "failed", error(exc))
+            if self.restored:
+                self.result["why"] += " The old size was put back before that."
         self.result["minutes"] = round((time.monotonic() - started) / 60, 2)
         return self.result

@@ -34,6 +34,7 @@ ACTION_KEY = "vm_resize"
 DEFAULT_WORKFLOW = "VM - resize (approved)"
 CHECK_PLAYBOOK = "playbooks/vm_resize_check.yml"
 APPLY_PLAYBOOK = "playbooks/vm_resize_apply.yml"
+DONE = ("successful", "failed", "error", "canceled")
 
 MAX_VMS = 10
 MAX_IDS_QUERY = 50
@@ -370,7 +371,7 @@ def _rec_mem_mb(val_gb):
 
 
 def cpu_options(now_cpu, sug_cpu, held_cpu=None, min_vcpus=2):
-    """Return legal whole-vCPU choices (at most 12), always containing now_cpu and legal sug_cpu."""
+    """Offer even counts plus the current and suggested sizes. The job checks socket layout."""
     if not is_int_strict(now_cpu) or now_cpu <= 0:
         return []
     if held_cpu is not None or not is_int_strict(sug_cpu) or sug_cpu == now_cpu:
@@ -378,7 +379,7 @@ def cpu_options(now_cpu, sug_cpu, held_cpu=None, min_vcpus=2):
     floor = max(1, int(min_vcpus))
     if sug_cpu < now_cpu:
         lo = max(1, floor, (now_cpu + 1) // 2)
-        candidates = [v for v in range(lo, now_cpu) if v >= floor]
+        candidates = [v for v in range(lo, now_cpu) if v % 2 == 0 or v == sug_cpu]
         candidates.append(now_cpu)
         keep = [now_cpu]
         if sug_cpu in candidates:
@@ -388,7 +389,7 @@ def cpu_options(now_cpu, sug_cpu, held_cpu=None, min_vcpus=2):
         return _thin_options(candidates, keep, MAX_OPTIONS)
     # Growth
     hi = now_cpu * 2
-    candidates = [now_cpu] + [v for v in range(now_cpu + 1, hi + 1) if v >= floor]
+    candidates = [now_cpu] + [v for v in range(max(floor, now_cpu + 1), hi + 1) if v % 2 == 0 or v == sug_cpu]
     keep = [now_cpu]
     if sug_cpu in candidates:
         keep.append(sug_cpu)
@@ -399,7 +400,7 @@ def cpu_options(now_cpu, sug_cpu, held_cpu=None, min_vcpus=2):
 
 def mem_options_mb(now_mb, sug_mb, held_gb=None, min_mem_gb=2.0):
     """Return legal memory choices in MB (whole-GB changes, at most 12), always containing now_mb and legal sug_mb."""
-    if not is_int_strict(now_mb) or now_mb <= 0:
+    if not is_int_strict(now_mb) or now_mb < 2048:
         return []
     if held_gb is not None or not is_int_strict(sug_mb) or sug_mb == now_mb:
         return [now_mb]
@@ -431,9 +432,13 @@ def mem_options_mb(now_mb, sug_mb, held_gb=None, min_mem_gb=2.0):
     return _thin_options(candidates, keep, MAX_OPTIONS)
 
 
+def _is_windows(rec):
+    guest = str(rec.get("guest_os") or "").strip().lower()
+    return bool(rec.get("windows")) or guest.startswith("win") or "windows" in guest
+
+
 def _rec_floors(rec, policy):
-    is_win = bool(rec.get("windows")) or "windows" in str(rec.get("guest_os") or "").lower()
-    if is_win:
+    if _is_windows(rec):
         return int(policy.get("min_vcpus_windows", 2)), float(policy.get("min_mem_gb_windows", 4.0))
     return int(policy.get("min_vcpus", 2)), float(policy.get("min_mem_gb", 2.0))
 
@@ -459,8 +464,10 @@ def validate_target_size(rec, new_cpu, new_memory_mb, policy):
     min_cpu, min_mem_gb = _rec_floors(rec, policy)
     if new_cpu != old_cpu and new_cpu < min_cpu:
         return False, "CPU cannot go below the floor of %d vCPU." % min_cpu
+    if new_cpu % 2 and new_cpu not in (old_cpu, sug_cpu):
+        return False, "Choose an even vCPU count, the current count or the suggestion."
     if new_memory_mb != old_mem:
-        if new_memory_mb < int(round(1024 * min_mem_gb)):
+        if new_memory_mb < 1024 * min_mem_gb:
             return False, "Memory cannot go below the floor of %s GB." % _fmt_gb_num(min_mem_gb)
         if new_memory_mb % 1024 != 0:
             return False, "Change memory in whole GB steps."
@@ -610,6 +617,13 @@ def check_row_eligibility(rec, *, now_ts, hide_mode, policy, allowed_vcs_cf):
     prot, prot_why = is_protected_or_excluded(rec, policy)
     if prot:
         return False, "SA-RESIZE-49", prot_why, [], {}
+    if rec.get("cpu_limit_mhz") is not None:
+        try:
+            limit = float(rec["cpu_limit_mhz"])
+            if math.isfinite(limit) and limit >= 0:
+                return False, "SA-RESIZE-50", "This VM has a CPU limit (%g MHz). Remove the limit before resizing." % limit, [], {}
+        except (TypeError, ValueError, OverflowError):
+            pass
     lane = str(rec.get("next_step") or rec.get("lane") or "none")
     if lane not in ("back", "add") or bool(rec.get("limited")) or bool(rec.get("taken_back")):
         return False, "SA-RESIZE-50", CODE_TEXT["SA-RESIZE-50"], [], {}
@@ -623,6 +637,8 @@ def check_row_eligibility(rec, *, now_ts, hide_mode, policy, allowed_vcs_cf):
     old_cpu = int(rec.get("cpus_now") or 0)
     sug_cpu = int(rec.get("cpus_suggested") or old_cpu)
     old_mem_mb = _rec_mem_mb(rec.get("mem_gb_now"))
+    if old_mem_mb < 2048:
+        return False, "SA-RESIZE-50", "Current memory is below the 2 GB minimum for resizing.", [], {}
     sug_mem_mb = _rec_mem_mb(rec.get("mem_gb_suggested"))
     held_cpu = rec.get("cpus_held")
     held_gb = rec.get("mem_gb_held")
@@ -653,15 +669,8 @@ def check_row_eligibility(rec, *, now_ts, hide_mode, policy, allowed_vcs_cf):
             return False, "SA-RESIZE-50", "No allowed size change fits guest minimums and limits for this VM.", [], {}
 
     notes = []
-    if bool(rec.get("windows")) or "windows" in str(rec.get("guest_os") or "").lower():
-        if def_mem < old_mem_mb:
-            notes.append("Windows memory cut: check application and database use before approving.")
-    if rec.get("cpu_limit_mhz") is not None:
-        try:
-            if float(rec["cpu_limit_mhz"]) >= 0:
-                notes.append("Report shows a CPU limit (%s MHz); the check job will verify." % int(rec["cpu_limit_mhz"]))
-        except (TypeError, ValueError):
-            pass
+    if _is_windows(rec) and def_mem < old_mem_mb:
+        notes.append("Windows memory cut: check application and database use before approving.")
     if rec.get("check_guest"):
         notes.append("Report advises checking inside the guest.")
     if held_cpu is not None or held_gb is not None:
@@ -882,7 +891,9 @@ def parse_plan_artifact(raw_plan):
                 "why": _clean_text(r.get("why") or "", 240),
             })
     rj = raw_plan.get("restore_job")
-    restore_job = int(rj) if is_valid_job_id(rj) else None
+    if rj is not None and not is_valid_job_id(rj):
+        return None
+    restore_job = int(rj) if rj is not None else None
     return {
         "version": 1,
         "workflow_job": _clean_text(raw_plan.get("workflow_job") or "", 24),
@@ -917,7 +928,7 @@ def _parse_one_result_row(r):
     m = str(r.get("mode") or "")
     code = _clean_text(r.get("code") or "", 32)
     mins = r.get("minutes")
-    if isinstance(mins, bool) or not isinstance(mins, (int, float)) or not math.isfinite(float(mins)) or float(mins) < 0:
+    if isinstance(mins, bool) or not isinstance(mins, (int, float)) or not 0 <= mins <= 1000000:
         mins = None
     else:
         mins = round(float(mins), 2)
@@ -948,12 +959,18 @@ def parse_result_artifact(raw_result):
     if type(raw_result.get("version")) is not int or raw_result.get("version") != 1:
         return None
     raw_rows = raw_result.get("results")
-    if not isinstance(raw_rows, list):
+    if not isinstance(raw_rows, list) or len(raw_rows) > MAX_LOG_RESULTS:
         return None
     if not isinstance(raw_result.get("stopped"), bool):
         return None
     rows = []
-    for r in raw_rows[:MAX_LOG_RESULTS]:
+    seen = set()
+    for r in raw_rows:
+        if isinstance(r, dict) and is_valid_uuid(r.get("vc_uuid")) and is_valid_uuid(r.get("vm_uuid")):
+            key = (r["vc_uuid"].lower(), r["vm_uuid"].lower())
+            if key in seen:
+                return None
+            seen.add(key)
         parsed = _parse_one_result_row(r)
         if parsed is not None:
             rows.append(parsed)
@@ -1014,31 +1031,35 @@ def build_restore_model(apply_job_id, *, fetch_job_fn, fetch_wf_fn, fetch_nodes_
     jid = int(apply_job_id)
 
     code, job = fetch_job_fn(jid)
-    if code == 404:
+    if code in (403, 404):
         return 404, error_body("SA-RESIZE-55", CODE_TEXT["SA-RESIZE-55"])
     if code != 200 or not isinstance(job, dict):
         return 502, error_body("SA-RESIZE-42", "Could not read apply job %d from AAP." % jid)
 
-    pb = str(job.get("playbook") or "").replace("\\", "/").lstrip("./")
-    if job.get("launch_type") != "workflow" or pb != APPLY_PLAYBOOK:
-        return 409, error_body("SA-RESIZE-56", CODE_TEXT["SA-RESIZE-56"])
-
+    # Resolve visibility before disclosing the step, status or presence of a result.
     art = job.get("artifacts") if isinstance(job.get("artifacts"), dict) else {}
-    res = parse_result_artifact(art.get("vm_resize_result"))
-    if res is None or str(res.get("apply_job")) != str(jid):
-        return 409, error_body("SA-RESIZE-57", CODE_TEXT["SA-RESIZE-57"])
-
-    wf_id_raw = res.get("workflow_job")
-    if not is_valid_job_id(wf_id_raw):
-        return 409, error_body("SA-RESIZE-56", CODE_TEXT["SA-RESIZE-56"])
-    wf_id = int(wf_id_raw)
-
-    if not visible_wf_fn(wf_id):
+    raw = art.get("vm_resize_result")
+    summary = job.get("summary_fields")
+    source = summary.get("source_workflow_job") if isinstance(summary, dict) else None
+    wf_id_raw = source.get("id") if isinstance(source, dict) else None
+    if wf_id_raw is None and isinstance(raw, dict):
+        wf_id_raw = raw.get("workflow_job")
+    if not is_valid_job_id(wf_id_raw) or not visible_wf_fn(int(wf_id_raw)):
         return 404, error_body("SA-RESIZE-55", CODE_TEXT["SA-RESIZE-55"])
 
+    wf_id = int(wf_id_raw)
     wf_code, wf = fetch_wf_fn(wf_id)
+    if wf_code in (403, 404):
+        return 404, error_body("SA-RESIZE-55", CODE_TEXT["SA-RESIZE-55"])
     if wf_code != 200 or not isinstance(wf, dict):
         return 502, error_body("SA-RESIZE-42", "Could not read workflow job %d from AAP." % wf_id)
+    pb = str(job.get("playbook") or "").replace("\\", "/").lstrip("./")
+    if (job.get("launch_type") != "workflow" or pb != APPLY_PLAYBOOK
+            or job.get("status") not in DONE or job.get("job_type") != "run"):
+        return 409, error_body("SA-RESIZE-56", CODE_TEXT["SA-RESIZE-56"])
+    res = parse_result_artifact(raw)
+    if res is None or res["apply_job"] != str(jid) or res["workflow_job"] != str(wf_id):
+        return 409, error_body("SA-RESIZE-57", CODE_TEXT["SA-RESIZE-57"])
     wf_tpl = ((wf.get("summary_fields") or {}).get("workflow_job_template") or {})
     wf_name = str(wf_tpl.get("name") or wf.get("name") or "")
     if wf_name != workflow_name:
@@ -1077,7 +1098,7 @@ def build_restore_model(apply_job_id, *, fetch_job_fn, fetch_wf_fn, fetch_nodes_
         p = plan_by_key.get(k)
         if not p or not is_valid_uuid(p["run_id"]):
             continue
-        if (r["old_cpu"], r["old_memory_mb"]) == (r["final_cpu"], r["final_memory_mb"]):
+        if r["old_memory_mb"] < 2048 or (r["old_cpu"], r["old_memory_mb"]) == (r["final_cpu"], r["final_memory_mb"]):
             continue
         # Restore reverses the change: old_cpu/old_mem are current (final), new_cpu/new_mem are original old.
         mp = mode_preview(r["final_cpu"], r["final_memory_mb"], r["old_cpu"], r["old_memory_mb"], "unknown", None, None)
@@ -1279,25 +1300,26 @@ def summarize_job_resize(plan_raw, result_raw, *, apply_job_id=None, apply_statu
     plan = parse_plan_artifact(plan_raw)
     final_result = parse_result_artifact(result_raw)
     live_results = parse_result_log_lines(apply_log_lines) if apply_log_lines else []
-    if plan is None and final_result is None and not live_results:
+    ended_no_result = bool(apply_job_id and apply_status in DONE and final_result is None)
+    if plan is None and final_result is None and not live_results and not ended_no_result:
         return None
     is_restore = bool(plan and plan["restore_job"] is not None)
     st = str(apply_status or "").strip().lower()
-    cancelled_no_result = bool(st == "canceled" and final_result is None)
     changed_count = sum(1 for r in (final_result["results"] if final_result else ()) if r["outcome"] == "changed")
     # Contract 30 Dec 23:50: no saved result = no restore; a restore cannot itself be restored.
     can_restore_vms = bool(
         can_restore
+        and plan is not None
         and not is_restore
         and final_result is not None
-        and not cancelled_no_result
+        and apply_status in DONE
         and is_valid_job_id(apply_job_id)
         and changed_count > 0
     )
     if final_result is not None:
         stage = "done"
-    elif cancelled_no_result:
-        stage = "canceled"
+    elif ended_no_result:
+        stage = "ended"
     elif apply_job_id:
         stage = "apply"
     elif plan is not None:
@@ -1312,7 +1334,7 @@ def summarize_job_resize(plan_raw, result_raw, *, apply_job_id=None, apply_statu
         "apply_status": _clean_text(st, 32),
         "live_results": live_results,
         "final_result": final_result,
-        "cancelled_no_result": cancelled_no_result,
+        "ended_no_result": ended_no_result,
         "can_restore_vms": can_restore_vms,
         "changed_count": changed_count,
     }

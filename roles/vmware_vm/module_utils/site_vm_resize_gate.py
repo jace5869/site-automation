@@ -101,7 +101,8 @@ def verify(api, workflow_id, apply_id, workflow_name, cap, supplied=None, histor
             and (historical or equal(plan, supplied))
             and equal(artifacts["site_approval_summary"], summary(plan)), 20, bad)
     inputs = variables(run)
-    require(set(inputs) <= {"vm_resize_request", "portal_requested_by"}, 20, bad)
+    require(set(inputs) <= {"vm_resize_request", "portal_requested_by"}, 20,
+            "The workflow has extra variables. Remove them from the workflow template in AAP.")
     req = request(inputs["vm_resize_request"], 10 if historical else cap)
     require(req["reason"] == plan["reason"] and equal(req["restore_job"], plan["restore_job"])
             and (not inputs.get("portal_requested_by") or inputs["portal_requested_by"] == plan["requested_by"]), 20, bad)

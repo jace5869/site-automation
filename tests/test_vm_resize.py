@@ -810,15 +810,27 @@ class Changes(Clock):
 
     def test_failed_rollback_still_starts(self):
         self.vm.starts, self.vm.configs = ["error"], ["success", "error"]
-        self.assertEqual(self.execute()["outcome"], "failed")
+        result = self.execute()
+        self.assertEqual((result["outcome"], result["code"], result["final_cpu"]),
+                         ("failed", "SA-RESIZE-36", self.row["new_cpu"]))
+        self.assertIn("now runs at the new size", result["why"])
         self.assertEqual(self.vm.calls, ["shutdown", "change", "start", "change", "start"])
 
     def test_restart_fails_twice(self):
         self.vm.starts = ["error", "error"]
-        self.assertEqual(self.execute()["outcome"], "failed")
+        result = self.execute()
+        self.assertEqual((result["outcome"], result["final_cpu"]), ("put_back", 8))
         self.assertEqual(self.vm.calls.count("start"), 3)
         self.assertEqual(len(self.vm.specs), 2)
         self.assertEqual(self.vm.runtime.powerState, policy.ON)
+
+    def test_put_back_is_named_when_no_start_works(self):
+        self.vm.starts = ["error"] * 400
+        result = self.execute()
+        self.assertEqual((result["outcome"], result["code"]), ("failed", "SA-RESIZE-29"))
+        self.assertIn("started by hand", result["why"])
+        self.assertIn("The old size was put back before that.", result["why"])
+        self.assertEqual(self.vm.config.hardware.numCPU, 8)
 
     def test_tools_never_return(self):
         with patch.object(Change, "tools", side_effect=[True] + [False] * 9):

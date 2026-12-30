@@ -119,14 +119,18 @@ class PureOpsResizeTests(unittest.TestCase):
     def test_options_and_rule_h(self):
         # Cut 8 -> 4 vCPU, floor 2
         opts = ops_resize.cpu_options(8, 4, None, 2)
-        self.assertEqual(opts, [4, 5, 6, 7, 8])
+        self.assertEqual(opts, [4, 6, 8])
         # Large cut 64 -> 32 capped at 12 options and keeps now + sug
         opts64 = ops_resize.cpu_options(64, 32, None, 2)
         self.assertLessEqual(len(opts64), 12)
         self.assertIn(32, opts64)
         self.assertIn(64, opts64)
         # Grow 4 -> 8
-        self.assertEqual(ops_resize.cpu_options(4, 8, None, 2), [4, 5, 6, 7, 8])
+        self.assertEqual(ops_resize.cpu_options(4, 8, None, 2), [4, 6, 8])
+        self.assertEqual(ops_resize.cpu_options(9, 5), [5, 6, 8, 9])
+        self.assertEqual(ops_resize.cpu_options(5, 7), [5, 6, 7, 8, 10])
+        self.assertFalse(ops_resize.validate_target_size(_rec(), 5, 32768, _policy())[0])
+        self.assertTrue(ops_resize.validate_target_size(_rec(cpus_suggested=5), 5, 32768, _policy())[0])
         # Held locks to [now]
         self.assertEqual(ops_resize.cpu_options(8, 4, 4, 2), [8])
         # Memory cut 32 GB -> 16 GB, floor 4 GB (Windows)
@@ -155,6 +159,32 @@ class PureOpsResizeTests(unittest.TestCase):
         rw = _rec(windows=1, cpus_now=4, cpus_suggested=4, mem_gb_now=6.0, mem_gb_suggested=4.0)
         self.assertFalse(ops_resize.validate_target_size(rw, 4, 3072, pol)[0])
         self.assertTrue(ops_resize.validate_target_size(rw, 4, 4096, pol)[0])
+
+    def test_size_floors_and_limits(self):
+        def eligible(row, **policy):
+            return ops_resize.check_row_eligibility(row, now_ts=time.time(), hide_mode="",
+                                                    policy=_policy(**policy), allowed_vcs_cf={VC_A})
+
+        for row, reason in ((_rec(mem_gb_now=1, mem_gb_suggested=2, next_step="add"), "2 GB"),
+                            (_rec(cpu_limit_mhz=10000), "CPU limit"), (_rec(cpu_limit_mhz=0), "CPU limit")):
+            with self.subTest(reason=reason):
+                ok, code, why, _, options = eligible(row)
+                self.assertEqual((ok, code, options), (False, "SA-RESIZE-50", {}))
+                self.assertIn(reason, why)
+        self.assertTrue(eligible(_rec(cpu_limit_mhz=-1))[0])
+        self.assertEqual(ops_resize.mem_options_mb(1024, 2048), [])
+        row = _rec(mem_gb_now=4, mem_gb_suggested=2)
+        self.assertFalse(ops_resize.validate_target_size(row, 4, 2048, _policy(min_mem_gb=2.0004))[0])
+        self.assertNotIn(2048, eligible(row, min_mem_gb=2.0004)[4]["mem_options_mb"])
+        row["guest_os"] = "Win2019srv64Guest"
+        self.assertEqual(eligible(row)[4]["mem_options_mb"], [4096])
+        self.assertFalse(ops_resize.validate_target_size(row, 4, 3072, _policy())[0])
+
+    def test_resize_playbooks_and_requester_documentation(self):
+        for playbook in (ops_resize.CHECK_PLAYBOOK, ops_resize.APPLY_PLAYBOOK):
+            with self.subTest(playbook=playbook):
+                self.assertIn(playbook, sp.LOCAL_ONLY_PLAYBOOKS)
+        self.assertIn("vm_resize_plan.requested_by", (ROOT / "docs/SITE_PORTAL.md").read_text())
 
     def test_mode_preview(self):
         self.assertEqual(ops_resize.mode_preview(4, 16384, 8, 16384, "Powered On", True, False)["kind"], "live")
@@ -245,6 +275,10 @@ class PureOpsResizeTests(unittest.TestCase):
         self.assertEqual(parsed[0]["why"], "ok line2")
         self.assertEqual(parsed[1]["code"], "SA-RESIZE-26")
         self.assertIn("fresh plan", parsed[1]["fix"])
+        huge = dict(good, minutes=10 ** 400)
+        self.assertIsNone(ops_resize.parse_result_log_lines(["SA-RESIZE-RESULT " + json.dumps(huge)])[0]["minutes"])
+        artifact = {"version": 1, "stopped": False, "results": [huge]}
+        self.assertIsNone(ops_resize.parse_result_artifact(artifact)["results"][0]["minutes"])
 
 
 class FakeAAP:
@@ -259,7 +293,10 @@ class FakeAAP:
         self.nodes = {}
         self.events = {}
         self.wf_template_id = 55
-        self.ignore_extra_vars = False
+        self.survey_enabled = True
+        self.questions = ["vm_resize_request", "portal_requested_by"]
+        self.ignored = {}
+        self.cancel_status = 202
         self.cancelled = []
 
     def discover(self, builtins):
@@ -268,14 +305,20 @@ class FakeAAP:
     def _relative(self, nxt):
         return nxt or ""
 
+    def events_after(self, jid, counter):
+        return [], ""
+
+    def task_estimate(self, jid):
+        return 0
+
     def call(self, method, path, body=None, **kw):
         if method == "GET" and path.startswith("workflow_job_templates/"):
             if "/workflow_nodes/" in path:
                 return 200, {"results": [], "next": None}
             if path.endswith("/launch/"):
-                return 200, {"ask_variables_on_launch": False, "survey_enabled": True}
+                return 200, {"ask_variables_on_launch": True, "survey_enabled": self.survey_enabled}
             if path.endswith("/survey_spec/"):
-                return 200, {"spec": [{"variable": "vm_resize_request"}, {"variable": "portal_requested_by"}]}
+                return 200, {"spec": [{"variable": v} for v in self.questions]}
             if "name=" in path:
                 return 200, {"results": [{"id": self.wf_template_id, "name": "VM - resize (approved)", "survey_enabled": True}]}
             if path == "workflow_job_templates/%d/" % self.wf_template_id:
@@ -283,11 +326,10 @@ class FakeAAP:
         if method == "POST" and path == "workflow_job_templates/%d/launch/" % self.wf_template_id:
             self.launches.append(body)
             jid = 500 + len(self.launches)
-            ignored = {"vm_resize_request": "ignored"} if self.ignore_extra_vars else {}
-            return 201, {"workflow_job": jid, "id": jid, "ignored_fields": ignored}
+            return 201, {"workflow_job": jid, "id": jid, "ignored_fields": self.ignored}
         if method == "POST" and path.endswith("/cancel/"):
             self.cancelled.append(path)
-            return 202, {}
+            return self.cancel_status, {}
         if method == "GET" and path.startswith("unified_jobs/?id="):
             jid = int(path.split("id=")[1])
             row = self.wfs.get(jid) or self.jobs.get(jid)
@@ -418,6 +460,9 @@ class PortalResizeHttpTests(unittest.TestCase):
         st, txt = self._req("GET", "/api/ops/resize?ids=%s:%s" % (VC_A, VM_1), VIEWER_CN)
         self.assertEqual(st, 403)
         self.assertEqual(json.loads(txt)["code"], "SA-RESIZE-41")
+        st, page = self._req("GET", "/ops/resize", VIEWER_CN)
+        self.assertEqual(st, 403)
+        self.assertIn("SA-RESIZE-41", page)
         # Generic /actions/vm_resize has NO raw JSON field, shows link to Right-sizing
         st, page = self._req("GET", "/actions/vm_resize", RUNNER_CN)
         self.assertEqual(st, 200)
@@ -474,12 +519,43 @@ class PortalResizeHttpTests(unittest.TestCase):
         self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)[0], 201)
         self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)[0], 429)
 
-    def test_ignored_extra_vars_cancels_workflow(self):
-        self.aap.ignore_extra_vars = True
+    def _submit_resize(self):
         payload = {"reason": "Test ignored check", "vms": [{"id": "%s:%s" % (VC_A, VM_1), "new_cpu": 4, "new_memory_mb": 16384}]}
         st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)
-        self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-42"))
-        self.assertTrue(self.aap.cancelled)
+        return st, json.loads(txt)
+
+    def test_survey_rechecked_before_launch(self):
+        for enabled, questions in ((False, self.aap.questions), (True, ["portal_requested_by"]), (True, ["vm_resize_request"])):
+            with self.subTest(enabled=enabled, questions=questions):
+                self.aap.survey_enabled, self.aap.questions = enabled, questions
+                st, data = self._submit_resize()
+                self.assertEqual((st, data.get("code")), (409, "SA-RESIZE-42"))
+                self.assertEqual(self.aap.launches, [])
+
+    def test_ignored_fields_cancel_workflow(self):
+        for i, field in enumerate(("extra_vars", "vm_resize_request", "portal_requested_by"), 501):
+            with self.subTest(field=field):
+                self.aap.ignored = {field: "ignored"}
+                st, data = self._submit_resize()
+                self.assertEqual((st, data.get("code")), (409, "SA-RESIZE-42"))
+                self.assertEqual(self.aap.cancelled[-1], "workflow_jobs/%d/cancel/" % i)
+                self.assertNotIn("still running", data["error"])
+
+    def test_failed_cancel_keeps_hourly_slot(self):
+        self.aap.ignored = {"vm_resize_request": "ignored"}
+        for jid, status in ((501, 403), (502, 500)):
+            self.aap.cancel_status = status
+            st, data = self._submit_resize()
+            self.assertEqual((st, data["code"]), (409, "SA-RESIZE-42"))
+            self.assertIn("workflow %d is still running" % jid, data["error"].lower())
+            self.assertIn("must be cancelled in AAP by hand", data["error"])
+            self.assertIn(str(status), data["error"])
+        self.assertEqual(self._submit_resize()[0], 429)
+        self.assertEqual(len(self.aap.launches), 2)
+
+    def test_configured_resize_name(self):
+        self._build_server({"PORTAL_VM_RESIZE_WORKFLOW": "SITEA approved resize"})
+        self.assertEqual(self.portal.builtin["vm_resize"]["aap"]["name"], "SITEA approved resize")
 
     def _seed_resize_workflow(self, wf_id=700, check_id=701, apply_id=702, apply_status="successful",
                               with_result=True, is_restore=False, wf_name="VM - resize (approved)", outcome="changed"):
@@ -532,9 +608,120 @@ class PortalResizeHttpTests(unittest.TestCase):
             "playbook": "playbooks/vm_resize_check.yml", "artifacts": {"vm_resize_plan": plan, "site_approval_summary": job_resize.summary(plan)},
         }
         self.aap.jobs[apply_id] = {
-            "id": apply_id, "type": "job", "status": apply_status, "launch_type": "workflow",
+            "id": apply_id, "type": "job", "status": apply_status, "launch_type": "workflow", "job_type": "run",
+            "summary_fields": {"source_workflow_job": {"id": wf_id}},
             "playbook": "playbooks/vm_resize_apply.yml", "artifacts": {"vm_resize_result": res_art} if with_result else {},
         }
+
+    def test_ops_right_required_even_for_starter_to_restore(self):
+        self._seed_resize_workflow()
+        action = self.portal.actions["vm_resize"]
+        self.assertTrue(sp.template_allowed(self.cfg, RUNNER_CN, action))
+        with patch.object(self.cfg, "page_allowed", side_effect=lambda cn, key, *args: key != "ops"):
+            self.assertFalse(sp.template_allowed(self.cfg, RUNNER_CN, action))
+            self.assertFalse(self.portal.may_see(RUNNER_CN, dict(self.portal.launched()[700], user=VIEWER_CN)))
+            for path in ("/jobs/700", "/jobs/702?via=700"):
+                st, page = self._req("GET", path, RUNNER_CN)
+                self.assertEqual(st, 200)
+                self.assertIn("Resize result", page)
+                self.assertNotIn("Put the old size back", page)
+        with patch.object(sp, "template_allowed", return_value=False):
+            self.assertFalse(self.portal.job(702, via=700, cn=RUNNER_CN)[1]["resize"]["can_restore_vms"])
+
+    def test_restore_requires_visible_workflow_first(self):
+        self._seed_resize_workflow()
+        job = self.aap.jobs[702]
+        with patch.object(self.portal, "visible", return_value=None):
+            for changes in ({"playbook": "other.yml"}, {"artifacts": {}}, {"status": "running"}):
+                with self.subTest(changes=changes):
+                    self.aap.jobs[702] = dict(job, **changes)
+                    st, txt = self._req("GET", "/api/ops/resize?restore=702", RUNNER_CN)
+                    self.assertEqual((st, json.loads(txt)["code"]), (404, "SA-RESIZE-55"))
+        self.aap.jobs[702] = dict(job, summary_fields={}, artifacts={})
+        st, txt = self._req("GET", "/api/ops/resize?restore=702", RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (404, "SA-RESIZE-55"))
+        self.aap.jobs[702] = job
+        del self.aap.wfs[700]
+        st, txt = self._req("GET", "/api/ops/resize?restore=702", RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (404, "SA-RESIZE-55"))
+
+    def test_restore_checks_apply_status_type_and_duplicate_results(self):
+        payload = {"reason": "Restore app01", "restore_job": 702, "vms": [{"id": "%s:%s" % (VC_A, VM_1)}]}
+        for status, job_type, duplicate in (("running", "run", False), ("successful", "check", False),
+                                            ("successful", "run", True)):
+            with self.subTest(status=status, job_type=job_type, duplicate=duplicate):
+                self._seed_resize_workflow(apply_status=status)
+                self.aap.jobs[702]["job_type"] = job_type
+                if duplicate:
+                    rows = self.aap.jobs[702]["artifacts"]["vm_resize_result"]["results"]
+                    rows.append(dict(rows[0], vm_uuid=VM_1.upper()))
+                for method, path in (("GET", "/api/ops/resize?restore=702"), ("POST", "/api/ops/resize")):
+                    st, txt = self._req(method, path, RUNNER_CN, body=payload)
+                    self.assertEqual((st, json.loads(txt).get("code")), (409, "SA-RESIZE-57" if duplicate else "SA-RESIZE-56"))
+                for jid, via in ((700, None), (702, 700)):
+                    view = self.portal.job(jid, via=via, cn=RUNNER_CN)[1]
+                    self.assertFalse(view["resize"]["can_restore_vms"])
+        self.assertEqual(self.aap.launches, [])
+        for status in sp.DONE:
+            self._seed_resize_workflow(apply_status=status)
+            self.assertEqual(self._req("GET", "/api/ops/resize?restore=702", RUNNER_CN)[0], 200)
+        self.aap.jobs[702]["status"] = "running"  # Node summary is stale.
+        self.assertFalse(self.portal.job(700, cn=RUNNER_CN)[1]["resize"]["can_restore_vms"])
+
+    def test_restore_cannot_offer_a_subminimum_size(self):
+        self._seed_resize_workflow()
+        self.aap.jobs[702]["artifacts"]["vm_resize_result"]["results"][0]["old_memory_mb"] = 1024
+        st, txt = self._req("GET", "/api/ops/resize?restore=702", RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-59"))
+
+    def test_child_uses_parent_check_plan_for_restore(self):
+        self._seed_resize_workflow()
+
+        def child():
+            return self.portal.job(702, via=700, cn=RUNNER_CN)[1]["resize"]
+
+        self.assertTrue(child()["can_restore_vms"])
+        self._seed_resize_workflow(is_restore=True)
+        self.assertTrue(child()["is_restore"])
+        self.assertFalse(child()["can_restore_vms"])
+        self.aap.jobs[701]["artifacts"]["vm_resize_plan"]["restore_job"] = "broken"
+        self.assertFalse(child()["can_restore_vms"])
+        del self.aap.jobs[701]
+        self.assertFalse(child()["can_restore_vms"])
+
+    def test_resize_summary_is_optional_and_scoped(self):
+        self._seed_resize_workflow()
+        job = self.aap.jobs[702]
+        row = job["artifacts"]["vm_resize_result"]["results"][0]
+        self.aap.events[702] = [{"stdout": "SA-RESIZE-RESULT " + json.dumps(row)}]
+        paths = ("/jobs/700", "/jobs/702?via=700")
+        with patch.object(ops_resize, "summarize_job_resize", side_effect=ValueError("bad artifact")) as summary:
+            for path in paths:
+                st, page = self._req("GET", path, RUNNER_CN)
+                self.assertEqual(st, 200)
+                self.assertNotIn("rz-job-wrap", page)
+            self.assertEqual(summary.call_count, 2)
+            summary.reset_mock()
+            self.aap.wfs[700]["name"] = "Other workflow"
+            job["playbook"] = self.aap.jobs[701]["playbook"] = "playbooks/other.yml"
+            with patch.object(self.portal, "launched", return_value={700: dict(self.portal.launched()[700], action="other")}):
+                for path in paths:
+                    self.assertEqual(self._req("GET", path, RUNNER_CN)[0], 200)
+            summary.assert_not_called()
+
+    def test_ended_without_saved_result(self):
+        for status in sp.DONE:
+            with self.subTest(status=status):
+                self._seed_resize_workflow(apply_status=status)
+                result = self.aap.jobs[702]["artifacts"].pop("vm_resize_result")
+                self.aap.events[702] = [{"stdout": "SA-RESIZE-RESULT " + json.dumps(result["results"][0])}]
+                for path in ("/jobs/700", "/jobs/702?via=700"):
+                    st, page = self._req("GET", path, RUNNER_CN)
+                    self.assertEqual(st, 200)
+                    self.assertNotIn("so far", page)
+                    self.assertIn("The job ended without a saved result. Check the last named VM in vCenter.", page)
+                self.aap.events[702] = []
+                self.assertIn("The job ended without a saved result.", self._req("GET", "/jobs/702?via=700", RUNNER_CN)[1])
 
     def test_restore_get_post_and_job_page_states(self):
         # 1. Valid completed resize workflow
@@ -560,6 +747,8 @@ class PortalResizeHttpTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("SA-RESIZE-12", page)
         self.assertIn("Put the old size back", page)
+        self.assertIn('<span class="rz-size">16 GB</span>', page)
+        self.assertIn('<span class="rz-size">4 vCPU</span>', page)
         self.assertNotIn("Run again with the same answers", page)
 
         # 2. Cancelled apply job -> no saved result, no restore
@@ -573,7 +762,7 @@ class PortalResizeHttpTests(unittest.TestCase):
         st, txt = self._req("GET", "/api/ops/resize?restore=712", RUNNER_CN)
         self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-57"))
         st, page = self._req("GET", "/jobs/710", RUNNER_CN)
-        self.assertIn("no saved result", page)
+        self.assertIn("without a saved result", page)
         self.assertNotIn("Put the old size back \u203a", page)
 
         # 3. Restore run cannot itself be restored

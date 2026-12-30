@@ -42,6 +42,7 @@ organization and project, the same VM inventory ID and a new approval. A restore
 
 1. Map `vmware` and `aap` for both jobs in `aap_templates_credentials`.
    Only the check job needs `report_db_reader` with SELECT on `vm_rightsize_result`.
+   Add your report database reader credential there; without it the check job and the workflow are not built.
    The AAP account needs read access to workflow jobs, their templates, nodes,
    approvals, both child jobs and artifacts. Use the existing all-in-one EE.
 2. Give the VMware account inventory read access, including VM configuration, guests,
@@ -59,6 +60,7 @@ organization and project, the same VM inventory ID and a new approval. A restore
    Set `vm_resize_partner_groups` to lists of partner names or VM instance UUIDs,
    for example `[[app01, app02]]`. Check unknown partners before approving.
    Run **VM - right-sizing report** with database saving enabled and full scope.
+5. Run **Site portal - deploy**. The button **Request resize ›** appears after that.
 
 ## Shutdown and recovery
 
@@ -87,7 +89,7 @@ Skips alone stay green.
 After a canceled job, lost connection or unresolved task, check the last named VM in
 vCenter before retrying. Wait for active tasks to finish, verify the size and start
 the guest if this job shut it down. Check its console and Tools. A destroyed execution
-environment cannot run recovery. Keep job history for restores. No real vCenter test yet.
+environment cannot run recovery. Keep job history for restores.
 
 | Code | Cause and fix |
 |---|---|
@@ -110,7 +112,7 @@ environment cannot run recovery. Keep job history for restores. No real vCenter 
 | SA-RESIZE-17 | Check the workflow name, organization and job ID. Launch workflow 55. |
 | SA-RESIZE-18 | Missing AAP evidence. Check API access, CA trust and job retention. |
 | SA-RESIZE-19 | Approval denied, absent or expired. Resolve the concern and request again. |
-| SA-RESIZE-20 | Altered plan, request or sequence. Remove variables starting with `_resize` or `_vm_prot` and start a fresh workflow. |
+| SA-RESIZE-20 | Altered plan, request or sequence. Remove extra variables from the workflow and both job templates and start a fresh workflow. |
 | SA-RESIZE-21 | Missing vCenter, UUID or placement answer. Check the credential, endpoints and tasks. |
 | SA-RESIZE-22 | Report read failed. Verify the table and reader grants. |
 | SA-RESIZE-23 | Missing, changed or duplicate identity. Verify both UUIDs and the VM inventory ID. |
