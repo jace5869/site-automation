@@ -252,7 +252,8 @@ class Client:
                 self.conn = None
 
     def resources(self):
-        """Only a short or empty page ends the list. Totals are neither needed nor trusted."""
+        """Only an empty page ends the list: a server may give fewer rows per page than asked.
+        Totals are neither needed nor trusted."""
         seen, total = set(), 0
         page_cap = API["max_resources"] // API["page_size"] + 1
         for page in range(page_cap):
@@ -261,6 +262,8 @@ class Client:
             rows = reply.get("resourceList")
             if not isinstance(rows, list):
                 raise Stop(5, "No resource list")
+            if not rows:
+                return
             total += len(rows)
             if total > API["max_resources"]:
                 raise Stop(9, "More than %d resources" % API["max_resources"])
@@ -272,8 +275,6 @@ class Client:
                 raise Stop(9, "Incomplete resource list: no new identifier")
             seen |= ids
             yield from rows
-            if len(rows) < API["page_size"]:
-                return
             del reply, rows
         raise Stop(9, "More than %d resource pages" % page_cap)
 

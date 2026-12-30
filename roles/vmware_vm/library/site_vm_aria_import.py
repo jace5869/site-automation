@@ -40,7 +40,6 @@ from ansible.module_utils import site_vm_metrics_db as store
 from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop, contains_secret, display, redactions, scalar
 
 SLOT = 300
-SLOTS = 86400 // SLOT
 # A key's VM-day is kept with at least 144 of its 288 five-minute slots (12 hours). Fewer: left out and counted.
 MIN_SLOTS = 144
 # 1.205.0 (review): one fixed table, no per-VM discovery.
@@ -178,7 +177,8 @@ def match(resources, vms, report, secrets):
 
 
 def series(stat, start, low, high):
-    """One key of one UTC day -> {slot: [values]}, or why not. A stamp counts for its nearest five-minute mark."""
+    """One key of one UTC day -> {slot: [values]}, or why not. A stamp counts for the five-minute slot it falls in,
+    so every stamp of the day has a slot in that day and none can land between two slots."""
     stamps, data = stat.get("timestamps"), stat.get("data")
     if not isinstance(stamps, list) or not isinstance(data, list) or len(stamps) != len(data):
         return "answer shape"
@@ -190,9 +190,7 @@ def series(stat, start, low, high):
             return "answer shape"
         if not start * 1000 <= stamp < (start + 86400) * 1000:
             continue
-        slot = int(round((stamp / 1000.0 - start) / SLOT))
-        if slot >= SLOTS:
-            continue                        # nearer to the next day's first mark
+        slot = (stamp - start * 1000) // (SLOT * 1000)
         if not low <= value <= high:
             return "value out of range"
         slots[slot].append(value)
@@ -223,7 +221,7 @@ def unpack_day(reply, group, day, start, report):
             key = key.get("key") if isinstance(key, dict) else None
             if key in WANTED or key in SIZE:
                 by_key[key].append(stat)
-        config, incoming, cpu_size = dict(name=vm["name"]), {}, set()
+        config, incoming, sized = dict(name=vm["name"]), {}, {"cpu": set(), "mem": set()}
         short = []
         for key in KEYS:
             if why:
@@ -242,18 +240,18 @@ def unpack_day(reply, group, day, start, report):
                 size = seen.pop() if len(seen) == 1 and len(slots) >= MIN_SLOTS else None
                 if size is not None and float(size).is_integer() and int(size) % factor == 0:
                     config[column] = int(size) // factor
-                    if column == "cpus":
-                        cpu_size.update(slots)
+                    sized["cpu" if column == "cpus" else "mem"].update(slots)
                 continue
             if len(slots) < MIN_SLOTS:
                 short.append(key)
                 continue
             incoming[column] = {s: int(round(sum(vs) / len(vs) * factor)) for s, vs in slots.items()}
-        if not why and "cpu" in incoming:
-            incoming["cpu"] = {s: v for s, v in incoming["cpu"].items() if s in cpu_size}
-            if len(incoming["cpu"]) < MIN_SLOTS:
-                del incoming["cpu"]
-                short.append("cpu|usage_average")
+        for column in ("cpu", "mem"):       # a percentage counts only in the slots where its size is known
+            if not why and column in incoming:
+                incoming[column] = {s: v for s, v in incoming[column].items() if s in sized[column]}
+                if len(incoming[column]) < MIN_SLOTS:
+                    del incoming[column]
+                    short.append("%s|usage_average" % column)
         if not why:
             report["too_few"].update(short)
         if not why and not incoming:

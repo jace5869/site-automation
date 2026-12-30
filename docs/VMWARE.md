@@ -431,7 +431,10 @@ so the report withholds CPU and memory cuts whenever it uses Aria for that VM.
   all day). Otherwise the day is stored as "size unknown", and the report says how many days it left out.
 - **Days:** whole UTC days before today, newest first, one request per day and 50 VMs. A day is stored
   in one transaction only when all its requests answered. A rerun asks only for the days still missing.
-- **Samples:** a stamp counts for its nearest five-minute mark. Two in one slot give their mean. A key
+  A stored day is not asked again: a VM without data in Aria that day, or matched only later, keeps a
+  gap for that day.
+- **Samples:** a stamp counts for the five-minute slot it falls in. Two in one slot give their mean. A
+  percentage is kept only in the slots where Aria also gave the size (vCPUs or memory). A key
   needs at least **144 of 288** slots (12 hours) that day, else it is left out. A VM-day with no key left,
   a value outside its range (CPU 0-150 %, memory 0-100 %, MHz 0-4,000,000) or an unexpected answer is
   skipped. A VM or key missing from an answer is "no data". Nothing stops the job for one VM.

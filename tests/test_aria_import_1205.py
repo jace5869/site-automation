@@ -544,7 +544,7 @@ class Import(unittest.TestCase):
         with patch.dict(api.API, page_size=2):
             r = self.launch(IMPORT, code=6)["history"]
         self.assertEqual(r["not_imported"]["listed twice"], 2)
-        self.assertEqual(self.api.pages, [0, 1])
+        self.assertEqual(self.api.pages, [0, 1, 2])   # only the empty page ends the list
 
     def test_f4_discard_unused_resource_fields(self):
         retained = []
@@ -606,6 +606,33 @@ class Import(unittest.TestCase):
         self.assertEqual(rs.read_history(self.conn, inventory(), p, NOW - 86400), 0)
         self.assertEqual(len(self.conn.dump()), 7)    # memory still usable
         self.assertTrue(all(cpu is None for _, _, cpu in self.conn.column("cpu")))
+
+    def test_x1_stamps_between_marks_and_at_the_end_of_the_day_keep_their_slot(self):
+        """Release check: half-way stamps do not share slots; interval-end stamps (…:59.999) lose none at midnight."""
+        for offset in (150000, 299999):
+            with self.subTest(offset=offset):
+                self.conn = Database()
+                self.addCleanup(self.conn.conn.close)
+                self.api.offset = offset
+                self.launch(IMPORT)
+                rows = self.conn.column("mhz")
+                self.assertEqual(len(rows), 2)
+                for _, _, mhz in rows:
+                    self.assertEqual(mhz, [2400] * 288)
+
+    def test_x1_memory_percentage_only_where_the_memory_size_is_known(self):
+        """Release check: as for CPU - no memory percentage in slots without the size, and none below 144 slots."""
+        self.api.slot_ranges = {"mem|guest_provisioned": slice(216), "mem|usage_average": slice(72, None)}
+        self.launch(IMPORT)
+        for _, _, mem in self.conn.column("mem"):
+            self.assertEqual(mem, [db.MISSING] * 72 + [2025] * 144 + [db.MISSING] * 72)
+        self.conn = Database()
+        self.addCleanup(self.conn.conn.close)
+        self.api.slot_ranges = {"mem|guest_provisioned": slice(144), "mem|usage_average": slice(144, None)}
+        report = self.launch(IMPORT)["history"]
+        self.assertEqual(report["too_few"], {"mem|usage_average": 2})
+        self.assertTrue(all(mem is None for _, _, mem in self.conn.column("mem")))
+        self.assertEqual(len(self.conn.dump()), 2)    # the other counters of the day are kept
 
     def test_f5_only_covered_slots_survive(self):
         self.api.slot_ranges = {"cpu|corecount_provisioned": slice(144), "cpu|usagemhz_average": slice(72, 216)}
@@ -753,13 +780,14 @@ class Import(unittest.TestCase):
         self.assertEqual(r["not_imported"], {"instance UUID seen twice": 1})
         self.assertEqual({row[1] for row in self.conn.dump()}, {"vm-1"})
 
-    def test_p1_slots_rounded_and_two_samples_averaged(self):
-        """Codex P1-2: a stamp one second before a five-minute mark is that mark's slot; two in one slot = their mean."""
+    def test_p1_slot_is_the_interval_and_two_samples_averaged(self):
+        """A stamp counts for the five-minute slot it falls in (one second before a mark = the slot ending there);
+        two in one slot = their mean."""
         self.api.offset = -1000
         self.launch(IMPORT)
         (_, day, mhz), = [x for x in self.conn.column("mhz") if x[1] == YESTERDAY]
-        self.assertEqual(mhz[0], db.MISSING)      # its sample lies in the day before
-        self.assertEqual(mhz[1:], [2400] * 287)
+        self.assertEqual(mhz[:287], [2400] * 287)
+        self.assertEqual(mhz[287], db.MISSING)    # the day's first sample lies in the day before
         self.api.offset = 0
         self.api.twice = True
         self.conn = Database()
@@ -944,12 +972,12 @@ class Import(unittest.TestCase):
         self.api.rows = [resource(rid(i), "vm-%d" % i, str(i), name="app%04d" % i) for i in range(5)]
         self.api.rows += [resource("../../admin", "vm-9", "9"), resource(rid(77), None, "3")]
         self.api.rows += [resource(rid(100 + i), None, None) for i in range(243)]
-        self.api.page_rows = 100
+        self.api.page_rows = 100                  # the server gives 100 a page although 200 are asked for
         self.api.version += TOKEN + PASSWORD
         self.env.pop("REPORT_DB_HOST")
-        with patch.dict(api.API, page_size=100):
-            r = self.launch()["history"]
-        self.assertEqual(self.api.pages, [0, 1, 2])
+        self.assertEqual(api.API["page_size"], 200)
+        r = self.launch()["history"]
+        self.assertEqual(self.api.pages, [0, 1, 2, 3])
         self.assertEqual((r["mode"], r["matched"]), (CHECK, 5))
         self.assertEqual(r["not_imported"], {"resource id is not a UUID": 1, NO_MATCH: 244})
         self.assertEqual(len(self.api.queries), 1)
@@ -1157,6 +1185,29 @@ class Import(unittest.TestCase):
         self.assertEqual(stats()["history_sources"], ["Aria Operations"])
         db.prune(self.conn, "vc", DAY + dt.timedelta(days=101), 100, 400, table=db.ARIA_TABLE)
         self.assertEqual(db.history(self.conn, db.history_tables(self.conn), "vc", ["vm-0"], DAY, DAY, ["cpu"]), {})
+
+    def test_x1_aria_days_in_use_hold_back_cuts_the_collector_alone_would_make(self):
+        """Release check: the same low use gives cuts from collector days alone and none once Aria days are used."""
+        conn = Database(aria_table=True, aria_version=True)
+        self.addCleanup(conn.conn.close)
+        config = dict(name="app0000", cpus=8, memory_mb=16384)
+        low = dict(cpu=samples(500), mhz=samples(500), mem=samples(500), consumed=samples(2 * 1024 * 1024))
+        db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300): (config, low) for i in range(7)})
+        p = dict(READ, history_tables=db.history_tables(conn))
+        done = inventory()
+        vm = done[0][1]["vms"][0]
+        vm["stats"] = {}
+        self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        self.assertFalse(vm["stats"]["aria"])
+        alone = sizing.rightsize(vm)
+        self.assertEqual((alone["cpu"]["change"], alone["mem"]["change"]), ("down", "down"))
+        db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300): (config, low) for i in range(7, 37)},
+                 table=db.ARIA_TABLE)
+        self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        self.assertTrue(vm["stats"]["aria"])
+        mixed = sizing.rightsize(vm)
+        self.assertEqual((mixed["cpu"]["change"], mixed["mem"]["change"]), ("", ""))
+        self.assertIn("No cuts suggested. Aria history has no ballooning, swap or ready counters.", mixed["notes"])
 
     def test_import_idempotent_priority_and_report(self):
         config = dict(name="app0000", cpus=8, memory_mb=16384)
