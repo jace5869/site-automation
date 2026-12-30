@@ -479,7 +479,7 @@ class PageAccess(unittest.TestCase):
         expansions = {
             "/api/zta/*": ["items/1", "audit", "export?format=csv"],
             "/api/ops/snapmirror/*": ["days", "runs?day=2026-01-02", "run?at=1"],
-            "/api/ops/vm-history/*": ["vm?id=vm-1", "host?id=vm-1"],
+            "/api/ops/vm-history/*": ["vm?id=vm-1"],
             "/api/demands/*": ["DMNDN0000001", "DMNDN0000001/revisions/1/download", "DMNDN0000001/attachments/1/download"],
             "/api/insights/*": ["view"],
         }

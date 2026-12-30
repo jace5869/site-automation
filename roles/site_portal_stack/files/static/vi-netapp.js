@@ -218,10 +218,6 @@
       cur.style.width = next.style.width;
     } else if (cur.tagName === "I" && cur.classList.contains("gl-bar-tick") && next.style.left) {
       cur.style.left = next.style.left;
-    } else if (cur.tagName === "I" && cur.classList.contains("vmh-fill") && next.style.width) {
-      cur.style.width = next.style.width;
-    } else if (cur.tagName === "I" && cur.classList.contains("vmh-tick") && next.style.left) {
-      cur.style.left = next.style.left;
     }
     syncAttributes(cur, next);
     patchChildrenByKey(cur, next, highlight);
@@ -8859,6 +8855,17 @@
   }
   function vmFactsBlock(f, fallback) {
     var vm = (f && f.vm) || fallback || {};
+    var unknown = "not known - not in the inventory now";
+    if (!f && vm.in_inventory === false) {
+      return kvList([
+        kv("Where", (vm.site || "no center") + " \u00B7 not in the inventory now"),
+        kv("Service", unknown),
+        kv("Priority", vm.pri || unknown),
+        kv("Power", vm.power || unknown),
+        kv("Size now", unknown),
+        kv("HA", unknown)
+      ]);
+    }
     var h = (f && f.host) || {};
     var cl = (f && f.cluster) || {};
     var hostName = h.short || h.name || vm.host_short || vm.host || "";

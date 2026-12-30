@@ -132,6 +132,7 @@
   };
   var mapHandle = null;
   var bulkEl = null;
+  var vmFetchSeq = 0;
   var lastNarrow = narrow();
 
   function readJson(r) {
@@ -1190,9 +1191,33 @@
     window.scrollTo(0, y);
   }
 
-  function revealVm(id) {
+  function fetchOneVm(id) {
+    if (!ST.src || !id) return;
+    var seq = ++vmFetchSeq;
+    var url = ST.src + "?id=" + encodeURIComponent(id);
+    fetch(url, {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) {
+        return readJson(r).then(function (d) { return {ok: r.ok, d: d}; });
+      })
+      .then(isolated(function (res) {
+        if (seq !== vmFetchSeq || !res.ok || !res.d || !res.d.vm) return;
+        var row = res.d.vm;
+        if (!ST.data || ST.data.state !== "ok") return;
+        if (!Array.isArray(ST.data.vms)) ST.data.vms = [];
+        if (!byId(row.id)) {
+          ST.data.vms.push(row);
+          notifyTab();
+        }
+        revealVm(row.id, true);
+      }), isolated(function () {}));
+  }
+
+  function revealVm(id, noFetch) {
     var o = byId(id);
-    if (!o) return false;
+    if (!o) {
+      if (!noFetch && ST.data && ST.data.state === "ok") fetchOneVm(id);
+      return false;
+    }
     if (!inSite(o)) {
       ST.site = "ALL";
       if (ST.api && ST.api.setSite) ST.api.setSite("ALL");

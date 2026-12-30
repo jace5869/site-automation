@@ -1639,8 +1639,7 @@ GRANT SELECT ON site_reports.vm_metric_day TO 'report_reader'@'%';
 ```
 
 **Operations > VI & NetApp** reads `vm_metric_day` live (no process cache, no auto-refresh) with a fixed number of
-bounded SQL statements per vCenter for the list view, stored daily series for 7/30/100-day charts, and single-day
-5-minute points for day drill-down.
+bounded SQL statements per vCenter for the 7/30-day list view and stored daily values for 7/30/100-day VM sheets.
 
 ### Aria VM history
 

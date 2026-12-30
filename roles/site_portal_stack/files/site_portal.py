@@ -882,7 +882,6 @@ class Config(object):
                 return max(lo, min(hi, float(str(val).strip())))
             except (TypeError, ValueError):
                 return default
-        self.vm_metrics_point_days = _vmh_int(g("PORTAL_VM_METRICS_POINT_DAYS", "100"), 100, 0, 3650)
         self.vm_metrics_summary_days = _vmh_int(g("PORTAL_VM_METRICS_SUMMARY_DAYS", "400"), 400, 0, 3650)
         self.vm_rightsize_limits = {
             "cpu": _vmh_float(g("PORTAL_VM_RIGHTSIZE_CPU_HIGH_PCT", "85"), 85.0, 1.0, 100.0),
@@ -11246,7 +11245,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                         "can_pin": bool(cfg.page_allowed(cn, "ops", "Pin")),
                                         "error": pdoc["error"]},
                                   "application/json", cache="no-store")
-            if path in ("/api/ops/vm-history", "/api/ops/vm-history/vm", "/api/ops/vm-history/host"):
+            if path in ("/api/ops/vm-history", "/api/ops/vm-history/vm"):
                 if not getattr(cfg, "operations", True):
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
                 if not cfg.page_allowed(cn, "ops"):
@@ -11254,7 +11253,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if ops_vm_history is None:
                     return self._send(503, {"ok": False, "configured": True, "code": "SA-OPS-07",
                                             "error": "SA-OPS-07: VM performance history module unavailable. Cause: ops_vm_history.py missing. See docs/SITE_PORTAL.md#sa-ops-07"})
-                ep = "list" if path == "/api/ops/vm-history" else ("vm" if path == "/api/ops/vm-history/vm" else "host")
+                ep = "list" if path == "/api/ops/vm-history" else "vm"
                 params, err_resp = ops_vm_history.parse_query(ep, u.query)
                 if err_resp is not None:
                     return self._send(*err_resp)
@@ -11271,19 +11270,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         v_connect, v_mark, view, cfg, cn,
                         days=params["days"], site=params["site"],
                     )
-                elif ep == "vm":
+                else:
                     exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
                     hide_choices = hide_store.read() if hide_store is not None else None
                     code, out = ops_vm_history.vm_detail(
                         v_connect, v_mark, view, cfg, cn, vm_id=params["id"],
-                        range_key=params["range"], day_str=params["day"],
+                        range_key=params["range"],
                         rs_reader=rs_reader, hide_choices=hide_choices, exclude_vms=exclude_vms,
-                    )
-                else:
-                    code, out = ops_vm_history.host_tiles(
-                        v_connect, v_mark, view, cfg, cn, vm_id=params["id"],
-                        range_key=params["range"], measure=params["measure"],
-                        day_str=params["day"], limit=params["limit"],
                     )
                 return self._send(code, out, "application/json", cache="no-store")
             if path == "/api/ops/sources":                # 1.198.0: VI & NetApp sources list
@@ -11312,8 +11305,38 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 except Exception:
                     live_doc = None
                 exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
+                hide_choices = hide_store.read() if hide_store is not None else None
+                if u.query:
+                    if len(u.query) > 1024:
+                        return self._send(400, {"error": "Invalid right-sizing VM id."})
+                    try:
+                        q_rs = urllib.parse.parse_qs(u.query, keep_blank_values=True, max_num_fields=4)
+                    except ValueError:
+                        return self._send(400, {"error": "Invalid right-sizing VM id."})
+                    if list(q_rs.keys()) != ["id"] or len(q_rs["id"]) != 1:
+                        return self._send(400, {"error": "Invalid right-sizing VM id."})
+                    raw_id = str(q_rs["id"][0] or "")
+                    if any(ord(c) < 32 or ord(c) == 127 for c in raw_id):
+                        return self._send(400, {"error": "Invalid right-sizing VM id."})
+                    vm_id = raw_id.strip()
+                    if not vm_id or len(vm_id) > 256:
+                        return self._send(400, {"error": "Invalid right-sizing VM id."})
+                    if ":" not in vm_id:
+                        return self._send(404, {"state": "not_found", "vm": None}, "application/json", cache="no-store")
+                    rs_vc_uuid, rs_vm_key = vm_id.split(":", 1)
+                    if not rs_vc_uuid or not rs_vm_key:
+                        return self._send(404, {"state": "not_found", "vm": None}, "application/json", cache="no-store")
+                    item = rs_reader.read_vm(
+                        rs_vc_uuid, rs_vm_key,
+                        hide_choices=hide_choices,
+                        live_doc=live_doc,
+                        exclude_vms=exclude_vms,
+                    )
+                    if item is None or item.get("ignored"):
+                        return self._send(404, {"state": "not_found", "vm": None}, "application/json", cache="no-store")
+                    return self._send(200, {"state": "ok", "vm": item}, "application/json", cache="no-store")
                 doc = rs_reader.read(
-                    hide_choices=hide_store.read() if hide_store is not None else None,
+                    hide_choices=hide_choices,
                     live_doc=live_doc,
                     exclude_vms=exclude_vms,
                 )

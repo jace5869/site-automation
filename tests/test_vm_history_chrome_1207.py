@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""1.207.0 (narrowed): Real-server headless Chrome tests for VM history on VI & NetApp.
+"""1.207.0 (daily-only): Real-server headless Chrome tests for VM history (K1-K3, F7-F10).
 
 Covers:
 - No auto-refresh of history; visible "History updates once a night" + Refresh button.
-- List columns from daily table only (no p95 columns).
-- Overview shows stored right-sizing result with #rightsize/vm/<id> link or "No right-sizing result yet".
-- Superseded request clears loading flag and manual Refresh works (N6/N8).
-- Limit-line label is always outside the plot area in right margin, even flat at 84% with 90% grow line (N6/N8).
+- List windows 7/30 d only (no 100 d); sheet ranges 7/30/100 d only (no 24 h).
+- Only 2 tabs on VM sheet (Overview, Over time); no Same host; "Daily values." shown once;
+  no "click a day" cue; no pointer cursor on daily chart, daily table rows, or event rows.
+- F7: Discarded VM range / list center requests leave NO empty cache entry, are retried,
+  and never render data for the wrong (vm, range, center).
+- F8: Taken back focus chart, legend, and hover readout all use daily busiest (max).
+- F9: Opening #rightsize/vm/<id> for a VM beyond ROW_LIMIT fetches that single row.
+- F10: Long 41-char VM name wraps in host sheet grid cell (no ellipsis) at 1280 and 800 px.
 - Zero horizontal scroll at 1280 and 800 px light + dark.
 """
 import datetime as dt
@@ -23,6 +27,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
@@ -58,8 +63,8 @@ FIT_JS = r"""((vw) => {
     '.vmh-chips', '.vmh-tbl-wrap', '.vmh-src', '.vmh-src-bar',
     '.gl-sheet', '.gl-sheet-body', '.vmh-history', '.vmh-tabs', '.vmh-panel',
     '.vmh-ov-grid', '.vmh-jump-card', '.vmh-sizing', '.vmh-focus-card',
-    '.vmh-strips', '.vmh-strip', '.vmh-hgrid', '.vmh-htile', '.vmh-readout',
-    '.vmh-dtbl', 'td', 'th', '.gl-name', '.vmh-htile-name'
+    '.vmh-strips', '.vmh-strip', '.vmh-readout',
+    '.vmh-dtbl', 'td', 'th', '.gl-name', '.gl-vmname.vmh-link'
   ];
   for (const sel of sels) {
     for (const el of document.querySelectorAll(sel)) {
@@ -85,7 +90,6 @@ def _make_rich_history():
     def slot_map(val, n=288, skip=()):
         return {i: val for i in range(n) if i not in skip}
 
-    # Primary VM: long name, busy CPU + memory flat at 84% (N6 label test!) + balloon + swapped + resize + gap
     for i in range(10):
         d = today_utc - dt.timedelta(days=i)
         n = today_slots if i == 0 else 288
@@ -110,7 +114,6 @@ def _make_rich_history():
         "svc": "Enterprise Database", "pri": "P1", "das_protected": True,
     })
 
-    # Neighbour VM on same host
     for i in range(10):
         d = today_utc - dt.timedelta(days=i)
         n = today_slots if i == 0 else 288
@@ -128,7 +131,6 @@ def _make_rich_history():
         "svc": "Portal API", "pri": "P2", "das_protected": True,
     })
 
-    # Bulk VMs for group expansion check
     for n_vm in range(1, 28):
         uid = "vm-bulk-%02d" % n_vm
         nm = "sitea-app%02d" % n_vm
@@ -148,7 +150,6 @@ def _make_rich_history():
             "svc": "Fleet App", "pri": "P3",
         })
 
-    # SITEB VM (level 1, high ready)
     for i in range(10):
         d = today_utc - dt.timedelta(days=i)
         n = today_slots if i == 0 else 288
@@ -220,7 +221,7 @@ class VmHistoryChromeTests(unittest.TestCase):
                 self.skipTest("DevTools sockets blocked by sandbox")
             self.fail("DevTools sockets blocked by sandbox (set ALLOW_SKIP_BROWSER=1 to skip)")
 
-    def _start(self, report_db_env=None, db_obj=None, delay_hook=None):
+    def _start(self, report_db_env=None, db_obj=None, delay_hook=None, rs_extra_vms=None):
         tmp = tempfile.mkdtemp(prefix="vmh-chrome-1207-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
         act_path = os.path.join(tmp, "actions.json")
@@ -231,24 +232,25 @@ class VmHistoryChromeTests(unittest.TestCase):
             self.addCleanup(db_obj.close)
         else:
             _, view = _make_rich_history()
-        # Store one right-sizing result for LONG_VM_NAME; leave sitea-peer01 absent.
         rs_raw = sqlite3.connect(":memory:", check_same_thread=False)
         self.addCleanup(rs_raw.close)
         rs_conn = rs_test.SqliteRightsizeConn(rs_raw)
+        rs_vms = [{
+            "vc_uuid": VC_A_UUID, "vm_uuid": "vm-long", "moid": "vm-102",
+            "vcenter": VC_A_NAME, "cluster": "SITEA-PROD", "esxi_host": "esx01.sitea.corp.example.mil",
+            "name": LONG_VM_NAME, "cpus": 8, "memory_mb": 32768,
+            "stats": {"interval": 300, "days": 30, "collector_days": 30, "cpu_p95": 92.0, "mem_p95": 84.0},
+            "size": {
+                "verdict": "Too small", "confidence": "High",
+                "cpu": {"now": 8, "suggested": 12, "change": "up"},
+                "mem": {"now": 32, "suggested": 32, "change": ""},
+                "why": ["Stored Chrome verdict"],
+            },
+        }]
+        if rs_extra_vms:
+            rs_vms.extend(rs_extra_vms)
         rs_db.write_results(
-            rs_conn,
-            [{
-                "vc_uuid": VC_A_UUID, "vm_uuid": "vm-long", "moid": "vm-102",
-                "vcenter": VC_A_NAME, "cluster": "SITEA-PROD", "esxi_host": "esx01.sitea.corp.example.mil",
-                "name": LONG_VM_NAME, "cpus": 8, "memory_mb": 32768,
-                "stats": {"interval": 300, "days": 30, "collector_days": 30, "cpu_p95": 92.0, "mem_p95": 84.0},
-                "size": {
-                    "verdict": "Too small", "confidence": "High",
-                    "cpu": {"now": 8, "suggested": 12, "change": "up"},
-                    "mem": {"now": 32, "suggested": 32, "change": ""},
-                    "why": ["Stored Chrome verdict"],
-                },
-            }],
+            rs_conn, rs_vms,
             [{"name": VC_A_NAME, "ok": True}],
             dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             create=True,
@@ -262,7 +264,7 @@ class VmHistoryChromeTests(unittest.TestCase):
             "PORTAL_ADMINS": json.dumps([OPERATOR1]), "PORTAL_READERS": json.dumps([OPERATOR1]),
             "PORTAL_OPS_GROUPS": "{}", "PORTAL_ACT_ENABLED": "0",
             "PORTAL_WALL_OPTS": json.dumps({"site_pattern": "(?i)(SITE[ABC])"}),
-            "PORTAL_VM_METRICS_POINT_DAYS": "100", "PORTAL_VM_METRICS_SUMMARY_DAYS": "400",
+            "PORTAL_VM_METRICS_SUMMARY_DAYS": "400",
         }
         if report_db_env is not None:
             env.update(report_db_env)
@@ -352,7 +354,7 @@ class VmHistoryChromeTests(unittest.TestCase):
         errs = [e for e in cdp.console_errors if not (allow_502 and ("502" in e or "503" in e))]
         self.assertEqual(errs, [], "%s %dpx console errors: %s" % (label, vw, errs))
 
-    def test_narrowed_flow_daily_list_rightsize_link_and_fit(self):
+    def test_daily_only_flow_no_click_day_rightsize_and_fit(self):
         base_url, _db = self._start()
         cdp = self._open_cdp(1280, 900)
         cdp.call("Page.addScriptToEvaluateOnNewDocument",
@@ -362,12 +364,14 @@ class VmHistoryChromeTests(unittest.TestCase):
 
         top_info = cdp.js("""(() => ({
           top: document.querySelector('.vmh-top').innerText,
-          hasRefresh: !!document.querySelector('[data-vmh-refresh]')
+          hasRefresh: !!document.querySelector('[data-vmh-refresh]'),
+          daysBtns: [...document.querySelectorAll('[data-vmh-days]')].map(b => b.textContent.trim())
         }))()""")
         self.assertIn("History updates once a night", top_info["top"])
         self.assertTrue(top_info["hasRefresh"])
+        self.assertEqual(top_info["daysBtns"], ["7 d", "30 d"])
 
-        # Wait past multiple accelerated timer ticks and verify NO auto-refresh of /api/ops/vm-history
+        # Verify NO auto-refresh of /api/ops/vm-history
         before_n = len(self._req_log)
         time.sleep(1.5)
         auto_hits = [p for p, _ in self._req_log[before_n:] if p.startswith("/api/ops/vm-history")]
@@ -388,18 +392,27 @@ class VmHistoryChromeTests(unittest.TestCase):
         cdp.set_viewport(1280, 900)
         cdp.js("document.documentElement.setAttribute('data-theme', 'light')")
 
-        # Open LONG_VM_NAME -> stored right-sizing card with #rightsize/vm/<id> link, NO bullets/computed p95
+        # Open LONG_VM_NAME -> 2 tabs only, "Daily values." once, no 24 h, no Same host
         cdp.js("document.querySelector('.vmh-vm-row a').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.vmh-history .vmh-sizing')", timeout=15))
         ov = cdp.js("""(() => {
           const a = document.querySelector('.vmh-sizing a.vmh-report');
+          const tabs = [...document.querySelectorAll('.vmh-tab')].map(t => t.textContent.trim());
+          const rngs = [...document.querySelectorAll('[data-vmh-range]')].map(b => b.textContent.trim());
+          const noteCount = (document.querySelector('.vmh-history').innerText.match(/Daily values\\./g) || []).length;
           return {
             txt: document.querySelector('.vmh-sizing').innerText,
             href: a ? a.getAttribute('href') : '',
-            bullets: document.querySelectorAll('.vmh-bullet').length
+            tabs, rngs, noteCount,
+            hasClickDay: /click a day/i.test(document.querySelector('.vmh-history').innerText),
+            hasZoomAttr: document.querySelectorAll('[data-vmh-zoom]').length
           };
         })()""")
-        self.assertEqual(ov["bullets"], 0)
+        self.assertEqual(ov["tabs"], ["Overview", "Over time"])
+        self.assertEqual(ov["rngs"], ["7 d", "30 d", "100 d"])
+        self.assertEqual(ov["noteCount"], 1)
+        self.assertFalse(ov["hasClickDay"])
+        self.assertEqual(ov["hasZoomAttr"], 0)
         self.assertIn("Too small", ov["txt"])
         self.assertTrue(ov["href"].startswith("#rightsize/vm/"), ov)
 
@@ -412,15 +425,7 @@ class VmHistoryChromeTests(unittest.TestCase):
         cdp.set_viewport(1280, 900)
         cdp.js("document.documentElement.setAttribute('data-theme', 'light')")
 
-        # VM without stored right-sizing result shows plain line "No right-sizing result yet"
-        cdp.js("window.location.hash = '#vmware/vm/vm-103'")
-        self.assertTrue(cdp.wait_js("window.VMH_STATE().id === 'vm-103' && (document.querySelector('.vmh-sizing') || {}).innerText?.includes('No right-sizing result yet')", timeout=15))
-
-    def test_limit_label_outside_plot_even_at_84pct_flat(self):
-        base_url, _db = self._start()
-        cdp = self._open_cdp(1280, 900)
-        cdp.go(base_url + "/portal/ops#vmware/vm/vm-102")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-vmh-goto-time=\"mem\"]')", timeout=15))
+        # Check Over time: non-clickable chart / events, no "click a day", Taken back uses daily busiest (F8)
         cdp.js("document.querySelector('[data-vmh-goto-time=\"mem\"]').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.vmh-focus-card svg.vmh-svg text.vmh-lim-lbl')", timeout=15))
         lbl_chk = cdp.js("""(() => {
@@ -429,45 +434,143 @@ class VmHistoryChromeTests(unittest.TestCase):
           const endX = parseFloat(svg.getAttribute('data-vmh-endx'));
           const vb = svg.getAttribute('viewBox').split(/\\s+/).map(Number);
           const lb = lbl.getBBox();
-          return {x: lb.x, w: lb.width, endX, vbW: vb[2], outside: lb.x >= endX && (lb.x + lb.width) <= vb[2] + 1};
+          const hitCur = getComputedStyle(svg.querySelector('.vmh-hit')).cursor;
+          const ev = document.querySelector('.vmh-evrow');
+          const evCur = ev ? getComputedStyle(ev).cursor : '';
+          return {outside: lb.x >= endX && (lb.x + lb.width) <= vb[2] + 1, hitCur, evCur,
+                  ro: document.querySelector('[data-vmh-readout]').innerText};
         })()""")
-        self.assertTrue(lbl_chk["outside"], "Limit label must be outside plot in right margin: %r" % (lbl_chk,))
+        self.assertTrue(lbl_chk["outside"], lbl_chk)
+        self.assertNotEqual(lbl_chk["hitCur"], "pointer")
+        self.assertNotEqual(lbl_chk["evCur"], "pointer")
+        self.assertNotIn("click a day", lbl_chk["ro"].lower())
         for vw in (1280, 800):
             cdp.set_viewport(vw, 900)
             self._assert_fit(cdp, "overtime-mem", vw)
 
-    def test_superseded_request_then_refresh_works(self):
-        first_gate = threading.Event()
-        seen_first_7 = [False]
+        # F8: Taken back focus chart & legend say "Stored daily busiest (UTC day)"
+        cdp.js("document.querySelector('[data-vmh-measure=\"taken\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.vmh-focus-title').innerText.includes('busiest')", timeout=10))
+        taken_chk = cdp.js("""(() => ({
+          title: document.querySelector('.vmh-focus-title').innerText,
+          bars: document.querySelectorAll('.vmh-focus-card svg rect.vmh-bar-a').length
+        }))()""")
+        self.assertIn("Stored daily busiest", taken_chk["title"])
+        self.assertGreater(taken_chk["bars"], 0)
+
+        # VM without stored right-sizing result shows plain line on Overview tab
+        cdp.js("window.location.hash = '#vmware/vm/vm-103'")
+        self.assertTrue(cdp.wait_js("window.VMH_STATE().id === 'vm-103' && !!document.querySelector('[data-vmh-tab=\"overview\"]')", timeout=15))
+        cdp.js("document.querySelector('[data-vmh-tab=\"overview\"]').click()")
+        self.assertTrue(cdp.wait_js("(document.querySelector('.vmh-sizing') || {}).innerText?.includes('No right-sizing result yet')", timeout=15))
+
+    def test_f7_discarded_vm_range_and_list_center_requests_refetch(self):
+        vm30_armed = [False]
+        vm30_started = threading.Event()
+        vm30_gate = threading.Event()
+        seen_vm30 = [False]
+        list_a_started = threading.Event()
+        list_a_gate = threading.Event()
+        seen_list_a = [False]
 
         def delay_hook(upstream):
-            if upstream.startswith("/api/ops/vm-history?days=7") and not seen_first_7[0]:
-                seen_first_7[0] = True
-                first_gate.wait(timeout=4.0)
+            if vm30_armed[0] and upstream.startswith("/api/ops/vm-history/vm?id=vm-102&range=30d") and not seen_vm30[0]:
+                seen_vm30[0] = True
+                vm30_started.set()
+                vm30_gate.wait(timeout=3.0)
+            elif upstream.startswith("/api/ops/vm-history?days=30&site=SITEA") and not seen_list_a[0]:
+                seen_list_a[0] = True
+                list_a_started.set()
+                list_a_gate.wait(timeout=3.0)
 
         base_url, _db = self._start(delay_hook=delay_hook)
         cdp = self._open_cdp(1280, 900)
-        cdp.go(base_url + "/portal/ops#vmware")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-vmh-days=\"30\"]')", timeout=15))
-        # Switch 7 d -> 30 d while initial 7 d request is still in flight
-        cdp.js("document.querySelector('[data-vmh-days=\"30\"]').click()")
-        self.assertTrue(cdp.wait_js("window.VMH_STATE().days === 30 && !!document.querySelector('.vmh-top-sum .vmh-sumlink')", timeout=15))
-        # Release superseded 7 d request and let its finally clear loading
-        first_gate.set()
-        time.sleep(0.3)
-        # Switch back to 7 d and click manual Refresh; must issue a fresh days=7 request that succeeds
-        cdp.js("document.querySelector('[data-vmh-days=\"7\"]').click()")
-        time.sleep(0.15)
-        before_n = len(self._req_log)
-        cdp.js("document.querySelector('[data-vmh-refresh]').click()")
-        deadline = time.time() + 10
-        got_refresh_7 = False
-        while time.time() < deadline:
-            if any(p.startswith("/api/ops/vm-history?days=7") and st == 200 for p, st in self._req_log[before_n:]):
-                got_refresh_7 = True
-                break
+
+        def pick_site(code):
+            cdp.js("document.querySelector('button[title^=\"Center filter\"]').click()")
+            self.assertTrue(cdp.wait_js(
+                "[...document.querySelectorAll('.gl-menu button, .gl-menu [role=\"menuitem\"], .gl-menu [role=\"menuitemradio\"]')]"
+                ".some(el => el.textContent.trim().startsWith(%s))" % json.dumps(code),
+                timeout=5,
+            ))
+            cdp.js(
+                "[...document.querySelectorAll('.gl-menu button, .gl-menu [role=\"menuitem\"], .gl-menu [role=\"menuitemradio\"]')]"
+                ".find(el => el.textContent.trim().startsWith(%s)).click()" % json.dumps(code)
+            )
+
+        # (a) Open vm-102 on 7d, then trigger a fresh delayed 30d under SITEB.
+        cdp.go(base_url + "/portal/ops#vmware/vm/vm-102")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-vmh-range=\"7d\"]')", timeout=15))
+        cdp.js("document.querySelector('[data-vmh-range=\"7d\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.vmh-history').innerText.includes('of 7 days')", timeout=10))
+        pick_site("SITEB")
+        self.assertTrue(cdp.wait_js("window.VMH_STATE().site === 'SITEB'", timeout=10))
+        vm30_armed[0] = True
+        cdp.js("document.querySelector('[data-vmh-range=\"30d\"]').click()")
+        self.assertTrue(vm30_started.wait(timeout=5.0), "Delayed 30d request never started")
+        cdp.js("document.querySelector('[data-vmh-range=\"100d\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.vmh-history').innerText.includes('of 100 days')", timeout=10))
+        vm30_gate.set()
+        time.sleep(0.25)
+        before_vm30 = len(self._req_log)
+        cdp.js("document.querySelector('[data-vmh-range=\"30d\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.vmh-history').innerText.includes('of 30 days')", timeout=10))
+        hits_30 = [p for p, st in self._req_log[before_vm30:] if p.startswith("/api/ops/vm-history/vm?id=vm-102&range=30d") and st == 200]
+        self.assertTrue(hits_30, "Discarded 30d request must be fetched again: %s" % self._req_log[before_vm30:])
+
+        # (b) Switch center SITEA (delayed) -> SITEB -> release discarded SITEA -> return to SITEA.
+        # Note: after clicking 30d on the sheet above, state.days is 30.
+        pick_site("SITEA")
+        self.assertTrue(list_a_started.wait(timeout=5.0), "Delayed SITEA list request never started")
+        pick_site("SITEB")
+        self.assertTrue(cdp.wait_js("window.VMH_STATE().site === 'SITEB' && !!document.querySelector('.vmh-top-sum .vmh-sumlink')", timeout=10))
+        list_a_gate.set()
+        time.sleep(0.25)
+        before_a = len(self._req_log)
+        pick_site("SITEA")
+        self.assertTrue(cdp.wait_js("window.VMH_STATE().site === 'SITEA' && !!document.querySelector('.vmh-top-sum .vmh-sumlink')", timeout=10))
+        hits_a = [p for p, st in self._req_log[before_a:] if p.startswith("/api/ops/vm-history?days=30&site=SITEA") and st == 200]
+        self.assertTrue(hits_a, "Discarded SITEA list request must be fetched again: %s" % self._req_log[before_a:])
+
+    def test_f9_rightsize_route_fetches_row_beyond_limit(self):
+        extra = [{
+            "vc_uuid": VC_A_UUID, "vm_uuid": "vm-peer", "moid": "vm-103",
+            "vcenter": VC_A_NAME, "cluster": "SITEA-PROD", "esxi_host": "esx01.sitea.corp.example.mil",
+            "name": "sitea-peer01", "cpus": 4, "memory_mb": 16384,
+            "stats": {"interval": 300, "days": 30, "collector_days": 30, "cpu_p95": 10.0, "mem_p95": 20.0},
+            "size": {"verdict": "Too big", "confidence": "High",
+                     "cpu": {"now": 4, "suggested": 2, "change": "down"},
+                     "mem": {"now": 16, "suggested": 16, "change": ""},
+                     "why": ["Fetched single row"]},
+        }]
+        base_url, _db = self._start(rs_extra_vms=extra)
+        with patch.object(rs_db, "ROW_LIMIT", 1):
+            cdp = self._open_cdp(1280, 900)
+            target_id = VC_A_UUID + ":vm-peer"
+            cdp.go(base_url + "/portal/ops#rightsize/vm/" + target_id)
+            self.assertTrue(cdp.wait_js("document.body.innerText.includes('sitea-peer01') && document.body.innerText.includes('Fetched single row')", timeout=15))
+
+    def test_f10_long_vm_name_wraps_in_host_sheet_no_ellipsis(self):
+        base_url, _db = self._start()
+        cdp = self._open_cdp(1280, 900)
+        cdp.go(base_url + "/portal/ops#vmware/host/vc01.sitea.corp.example.mil%3Aesx01.sitea.corp.example.mil")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-vmname.vmh-link')", timeout=15))
+        for vw in (1280, 800):
+            cdp.set_viewport(vw, 900)
             time.sleep(0.1)
-        self.assertTrue(got_refresh_7, "Manual Refresh after superseded request failed: %s" % self._req_log[before_n:])
+            info = cdp.js("""(() => {
+              const a = document.querySelector('.gl-vmname.vmh-link');
+              const sp = a ? a.querySelector('span') : null;
+              const sa = a ? getComputedStyle(a) : {};
+              const ss = sp ? getComputedStyle(sp) : {};
+              return {aTO: sa.textOverflow, aWS: sa.whiteSpace, sTO: ss.textOverflow, sWS: ss.whiteSpace,
+                      txt: a ? a.textContent : ''};
+            })()""")
+            self.assertIn(LONG_VM_NAME, info["txt"])
+            self.assertNotEqual(info["aTO"], "ellipsis", info)
+            self.assertNotEqual(info["sTO"], "ellipsis", info)
+            self.assertNotEqual(info["sWS"], "nowrap", info)
+            self._assert_fit(cdp, "host-sheet", vw)
 
 
 if __name__ == "__main__":

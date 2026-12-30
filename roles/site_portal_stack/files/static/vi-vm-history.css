@@ -1,4 +1,4 @@
-/* 1.207.0: VM history on VI & NetApp (port of approved mockup n6).
+/* 1.207.0: VM history on VI & NetApp (daily values only).
    Uses portal CSS tokens for light and dark themes. Strict CSP: no external stylesheets or URL references.
    Zero horizontal scroll at 1280 and 800 px (page and inner containers). */
 
@@ -39,7 +39,6 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
 
 .vmh-line { stroke-width: 1.85; stroke-linejoin: round; stroke-linecap: round; }
 .vmh-line-thin { stroke-width: 1.35; stroke-linejoin: round; }
-.vmh-line-tile { stroke-width: 1.45; stroke-linejoin: round; }
 .vmh-p50 { stroke-width: 1.4; opacity: 0.6; }
 .vmh-band { opacity: 0.17; }
 .vmh-band-daily { opacity: 0.24; }
@@ -48,8 +47,6 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
 .vmh-hatch { stroke: var(--muted); opacity: 0.35; }
 .vmh-strip-bg { fill: var(--card-strong); opacity: 0.45; }
 .vmh-cfg-box { fill: var(--card-strong); stroke: var(--line); stroke-width: 0.75; }
-.vmh-notread-rect { fill: var(--muted); opacity: 0.09; }
-.vmh-notread-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 2; }
 .vmh-evcircle { fill: var(--card-strong); stroke: var(--accent); stroke-width: 1.2; }
 .vmh-limit-tick { stroke: var(--critical); stroke-width: 1.2; }
 
@@ -71,6 +68,7 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   min-width: 0;
 }
 .vmh-muted { color: var(--muted); font-size: 12px; }
+.vmh-daily-note { font-size: 12px; }
 .vmh-nowrap { white-space: nowrap; }
 .vmh-sep { color: var(--muted); opacity: 0.7; }
 
@@ -151,26 +149,11 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   padding: 2px 7px;
 }
 
-.vmh-dayrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.vmh-daychip {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--accent);
-  background: var(--accent-soft);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
 .vmh-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
 .vmh-swatch { display: inline-block; width: 16px; height: 3px; border-radius: 3px; flex: none; }
-.vmh-sw-dash { display: inline-block; width: 14px; height: 0; border-top: 1.5px dashed var(--critical); flex: none; }
 
 /* Notices & empty states */
-.vmh-notice, .vmh-issues, .vmh-missing {
+.vmh-issues, .vmh-missing {
   padding: 7px 10px;
   border-radius: 8px;
   background: var(--warning-bg);
@@ -198,7 +181,6 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   border-radius: 10px;
   background: var(--card-strong);
 }
-.vmh-empty-top { display: flex; flex-direction: column; gap: 3px; }
 
 .vmh-bar-r {
   display: inline-flex;
@@ -206,13 +188,8 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   gap: 8px;
   margin-left: auto;
 }
-.vmh-refresh-btn {
-  white-space: nowrap;
-}
-.vmh-update-line {
-  font-size: 11.5px;
-  white-space: nowrap;
-}
+.vmh-refresh-btn { white-space: nowrap; }
+.vmh-update-line { font-size: 11.5px; white-space: nowrap; }
 .vmh-jump-card {
   display: flex;
   flex-direction: column;
@@ -244,62 +221,9 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   stroke: var(--card);
   stroke-width: 2.5px;
 }
-/* Overview tab (NO chart) */
-.vmh-ov-grid { display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; min-width: 0; }
-.vmh-bullets { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.vmh-bullet {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--card);
-  min-width: 0;
-}
-.vmh-bullet.is-active {
-  border: 1.5px solid var(--accent);
-  background: var(--accent-soft);
-}
-.vmh-bullet-hd {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12.5px;
-  min-width: 0;
-}
-.vmh-bullet-lbl {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--ink);
-}
-.vmh-track { position: relative; height: 8px; border-radius: 3px; background: var(--line); }
-.vmh-fill { display: block; height: 100%; border-radius: 3px; }
-.vmh-tick { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--critical); }
-.vmh-bullet-ft {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-}
-.vmh-see-btn {
-  border: 0;
-  background: transparent;
-  padding: 1px 4px;
-  border-radius: 4px;
-  color: var(--accent);
-  font: 600 11.5px/1.2 var(--sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 120ms ease, transform 120ms ease;
-}
-.vmh-see-btn:hover { background: var(--hover); text-decoration: underline; transform: translateY(-1px); }
-.vmh-see-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* Overview tab */
+.vmh-ov-grid { display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; min-width: 0; }
 .vmh-sizing {
   display: flex;
   flex-direction: column;
@@ -317,7 +241,7 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
 .vmh-sadv { color: var(--ink); font-size: 12.5px; }
 .vmh-report { margin-top: auto; padding-left: 0; }
 
-/* Folded daily numbers & sections */
+/* Folded daily numbers & sections (read-only, not clickable) */
 .vmh-fold-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .vmh-daily-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .vmh-daily-hd { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
@@ -339,15 +263,7 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   overflow: visible;
   text-overflow: clip;
 }
-.vmh-dtbl tbody tr { cursor: pointer; transition: background 120ms ease; }
-.vmh-dtbl tbody tr:hover td { background: var(--hover); }
 .vmh-dtbl tr.vmh-high td { background: var(--critical-bg); font-weight: 600; }
-.vmh-dtbl tr.vmh-current td { background: var(--accent-soft); }
-.vmh-daybtn {
-  border: 0; background: transparent; padding: 0; color: var(--accent);
-  font: 600 12px/1.2 var(--sans); cursor: pointer; white-space: nowrap;
-}
-.vmh-daybtn:hover { text-decoration: underline; }
 .vmh-dt-more { align-self: flex-start; }
 
 /* Over time: normal-sans readout + focus chart + 3 strips + config lane */
@@ -360,9 +276,8 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   color: var(--muted);
   font: 12px/1.4 var(--sans);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .vmh-focus-card {
   display: flex;
@@ -391,7 +306,6 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
   font-size: 12.5px;
   color: var(--ink);
 }
-.vmh-focus-stat { font-size: 12.5px; color: var(--ink); white-space: nowrap; }
 
 .vmh-strips { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .vmh-strip {
@@ -448,73 +362,17 @@ body.vmh-vmview [data-pane="vmware"] > .ok-selbar {
 .vmh-limit-thin { stroke: var(--critical); stroke-width: 1; stroke-dasharray: 4 3; }
 .vmh-evline { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; }
 .vmh-evicon { fill: var(--ink); font: 700 12px var(--sans); }
-.vmh-flag { cursor: pointer; }
-.vmh-flag:hover circle { stroke-width: 2; }
 .vmh-xhair { pointer-events: none; stroke: var(--ink); stroke-width: 1; }
 .vmh-xdot { pointer-events: none; stroke: var(--card); stroke-width: 1.4; }
 .vmh-hit { cursor: crosshair; }
-.vmh-hit-focus { cursor: pointer; }
 
 .vmh-evlist { display: flex; flex-direction: column; gap: 4px; }
-.vmh-evbtn {
+.vmh-evrow {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
   padding: 5px 8px; border: 1px solid var(--edge); border-radius: 7px;
   background: var(--card); color: var(--ink); font: 12px/1.35 var(--sans);
-  text-align: left; cursor: pointer;
-  transition: background 120ms ease, transform 120ms ease;
+  text-align: left;
 }
-.vmh-evbtn:hover { background: var(--hover); transform: translateY(-1px); }
-.vmh-evbtn .gl-chev { margin-left: auto; color: var(--accent); font-weight: 700; }
-
-/* Same host tab */
-.vmh-hleg {
-  display: flex; flex-direction: column; gap: 2px;
-  padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--card-strong); font-size: 12px;
-}
-.vmh-hleg-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; }
-.vmh-hleg-lim {
-  display: inline-flex; align-items: center; gap: 5px; margin-left: auto;
-  color: var(--ink); font-weight: 600; white-space: nowrap;
-}
-.vmh-hleg-prompt { font-size: 11.5px; }
-.vmh-hgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
-.vmh-htile {
-  display: flex; flex-direction: column; gap: 4px;
-  padding: 7px 8px; border: 1px solid var(--edge); border-radius: 9px;
-  background: var(--card); color: var(--ink); text-align: left; min-width: 0;
-}
-button.vmh-htile { cursor: pointer; transition: background 120ms ease, border-color 120ms ease, transform 120ms ease; }
-button.vmh-htile:hover { background: var(--hover); border-color: var(--accent); transform: translateY(-1px); }
-button.vmh-htile:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.vmh-htile.is-self { border: 2px solid var(--accent); background: var(--accent-soft); }
-.vmh-htile-hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; font-size: 12px; }
-.vmh-htile-name {
-  font: 600 12px/1.25 var(--mono);
-  white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; min-width: 0;
-}
-.vmh-htile-meta { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
-.vmh-stag {
-  padding: 1px 5px; border-radius: 999px;
-  background: var(--unknown-bg); border: 1px solid var(--unknown-bd);
-  color: var(--muted); font-size: 10.5px; font-weight: 600; white-space: nowrap;
-}
-.vmh-htile-empty {
-  display: flex; align-items: center; justify-content: center;
-  min-height: 56px; border: 1px dashed var(--edge); border-radius: 6px;
-  background: var(--card-strong); color: var(--muted); font-size: 11.5px;
-  text-align: center; padding: 4px 6px;
-}
-.vmh-htile-ft { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; min-width: 0; }
-.vmh-htile-ft > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vmh-self-badge {
-  padding: 1px 6px; border-radius: 999px;
-  background: var(--card); border: 1px solid var(--accent);
-  color: var(--ink); font-size: 10.5px; font-weight: 700; white-space: nowrap;
-}
-.vmh-txh { stroke: var(--ink); stroke-width: 1; pointer-events: none; }
-.vmh-tro { color: var(--muted); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.vmh-tro-time { color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* Source line + How it is read fold */
 .vmh-src { min-width: 0; padding-top: 4px; border-top: 1px solid var(--line); }
@@ -643,11 +501,18 @@ button.vmh-htile:focus-visible { outline: 2px solid var(--accent); outline-offse
 .vmh-empty-row { text-align: center; padding: 14px; }
 .vmh-more-row td { text-align: center; padding: 8px; }
 
+/* Clickable VM names wrap cleanly in host/grid cells (no ellipsis cut-off). */
 .gl-vmname.vmh-link {
-  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
+  display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%;
   color: var(--accent); text-decoration: none; cursor: pointer; border-radius: 4px;
+  white-space: normal; overflow: visible; text-overflow: clip;
+  overflow-wrap: anywhere; word-break: break-word; line-height: 1.3;
 }
-.gl-vmname.vmh-link span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-vmname.vmh-link span:first-child {
+  white-space: normal; overflow: visible; text-overflow: clip;
+  overflow-wrap: anywhere; word-break: break-word; min-width: 0;
+}
+.gl-vmname.vmh-link .gl-chev { flex: none; }
 .gl-vmname.vmh-link:hover { text-decoration: underline; }
 .gl-vmname.vmh-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -669,7 +534,6 @@ button.vmh-htile:focus-visible { outline: 2px solid var(--accent); outline-offse
 @media (max-width: 580px) {
   .vmh-ov-grid { grid-template-columns: 1fr; }
   .vmh-jump-grid { grid-template-columns: 1fr; }
-  .vmh-hgrid { grid-template-columns: 1fr; }
   .vmh-dtbl col.vmh-dc-pts, .vmh-dtbl th.vmh-dt-pts, .vmh-dtbl td.vmh-dt-pts { display: none; }
 }
 

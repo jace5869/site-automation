@@ -1110,9 +1110,6 @@
 ## [vc01.yoursite.mil, vc02.yoursite.mil]
 # vmware_vcenters: []
 
-## clear older blobs (0 = never)
-# vm_metrics_point_days: 100
-
 ## remove older rows including any points (0 = never)
 # vm_metrics_summary_days: 400
 

@@ -478,11 +478,17 @@ class RightsizeReader:
             return None
         if _matches_exclude(str(rec.get("name") or ""), exclude_vms):
             return None
+        live_cl, live_vm_moref = _live_index(live_doc)
+        vc = str(rec.get("vcenter") or "")
+        moref = str(rec.get("vm_moref") or "")
+        cluster = str(rec.get("cluster") or "")
+        vm_info = live_vm_moref.get((vc.lower(), moref), {})
+        cl_info = live_cl.get((vc.lower(), cluster.lower()), {})
         today = dt.datetime.fromtimestamp(now_ts, _tz(self.zone)).date().isoformat()
-        mode, _reason = _resolve_hide(rec, "", hide_choices, today)
+        mode, _reason = _resolve_hide(rec, vm_info.get("vm_ref"), hide_choices, today)
         if mode == "hide":
             return None
-        item = _format_row(rec, {}, {}, ignored=(mode == "ignore"))
+        item = _format_row(rec, cl_info, vm_info, ignored=(mode == "ignore"))
         stamp = rec["run_at"]
         item["stale"] = now_ts - stamp.replace(tzinfo=dt.timezone.utc).timestamp() > self.stale_hours * 3600
         item["run_text"] = _fmt_run_time(stamp, self.zone)

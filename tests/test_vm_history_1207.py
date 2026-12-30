@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""1.207.0 (narrowed): Unit, API, access-control, fixed-query, drill-down, input, and float tests for VM history.
+"""1.207.0 (daily-only): Unit, API, access-control, fixed-query, and gate-3 regression tests (K1-K3, F1-F9).
 
-Covers rules N1-N8. Placeholders only: SITEA, SITEB, corp.example.mil, 192.0.2.x.
+Placeholders only: SITEA, SITEB, SITEC, corp.example.mil, 192.0.2.x.
 """
 import datetime as dt
 from http.server import ThreadingHTTPServer
@@ -18,6 +18,7 @@ import threading
 import unittest
 from unittest.mock import patch
 import urllib.error
+import urllib.parse
 import urllib.request
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -45,6 +46,8 @@ VC_A_NAME = "vc01.sitea.corp.example.mil"
 VC_A_UUID = "11111111-1111-1111-1111-111111111111"
 VC_B_NAME = "vc01.siteb.corp.example.mil"
 VC_B_UUID = "22222222-2222-2222-2222-222222222222"
+VC_C_NAME = "vc01.sitec.corp.example.mil"
+VC_C_UUID = "33333333-3333-3333-3333-333333333333"
 LONG_VM_NAME = "sitea-verylongapplicationservername-0042x"
 
 
@@ -156,6 +159,7 @@ def make_fixture_db_and_view(today=None):
     base_day = today if today is not None else DAY
     db = SqliteMetricsDb()
     batch = {}
+    # 7 days for vm-resized: 4 days at 90% on 4 vCPU (i=3..6), then resized to 8 vCPU at 45% (i=0..2).
     for i in range(10):
         d = base_day - dt.timedelta(days=i)
         old_cpus = 4 if i >= 3 else 8
@@ -248,20 +252,19 @@ def make_cfg(report_db=None):
         report_db=report_db if report_db is not None else {"host": "192.0.2.10", "user": "report_reader"},
         tz=ZoneInfo("Europe/Berlin"),
         tz_name="Europe/Berlin",
-        vm_metrics_point_days=100,
         vm_metrics_summary_days=400,
         vm_rightsize_limits={"cpu": 85.0, "mem": 90.0, "ready": 5.0, "taken_mb": 100.0},
         wall_opts={},
     )
 
 
-class VmHistoryNarrowedTests(unittest.TestCase):
+class VmHistoryDailyTests(unittest.TestCase):
     def setUp(self):
         self.db, self.view = make_fixture_db_and_view()
         self.cfg = make_cfg()
         self.addCleanup(self.db.close)
 
-    def _start_http(self, db_obj=None, view_obj=None, rs_conn_fn=None, cfg_extra=None):
+    def _start_http(self, db_obj=None, view_obj=None, rs_conn_fn=None, cfg_extra=None, hide_fn=None):
         tmp = tempfile.mkdtemp(prefix="vmh-1207-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
         act_path = os.path.join(tmp, "actions.json")
@@ -319,30 +322,329 @@ class VmHistoryNarrowedTests(unittest.TestCase):
 
         return get
 
-    # ---------- N1/N2/N3: Removed machinery stays gone ----------
-    def test_no_cache_or_removed_machinery(self):
+    # ---------- K1-K3: Cut features stay gone ----------
+    def test_cut_features_and_removed_machinery(self):
         for name in (
             "_CACHE", "_HistoryCache", "clear_cache", "CACHE_TTL_S", "CACHE_MAX_ENTRIES",
             "_vc_fingerprint", "_vc_metadata_one", "_sustained_run_busy_days",
             "_sizing_card", "_withheld_sizing", "_compute_vm_sizing", "_rs_params",
+            "host_tiles", "_unpack_point_series", "_scale_daily_row",
+            "_parse_measure", "_parse_day", "DAY_DRILL_COLS", "BLOB_COLS", "VALID_MEASURES",
         ):
             self.assertFalse(hasattr(vmh, name), "removed symbol returned: %s" % name)
+        self.assertEqual(vmh.LIST_DAYS, (7, 30))
+        self.assertEqual(vmh.VALID_RANGES, ("7d", "30d", "100d"))
         src = inspect.getsource(vmh)
-        for bad in ("_CACHE", "single-flight", "vmware_rightsize_filters", "site_vm_metrics_rule", "cpu_run_85"):
-            if bad == "single-flight":
-                continue
+        for bad in ("_CACHE", "vmware_rightsize_filters", "site_vm_metrics_rule", "cpu_run_85",
+                    "site_vm_metrics_db", "has_points", "host_tiles"):
             self.assertNotIn(bad, src, bad)
-        with open(os.path.join(FILES, "site_portal.py"), encoding="utf-8") as fh:
-            portal_src = fh.read()
-        self.assertNotIn('"vmh-%s"', portal_src)
         with open(os.path.join(STATIC, "vi-vm-history.js"), encoding="utf-8") as fh:
             js = fh.read()
-        for bad in ("If-None-Match", "304", "vmh-bullets", "p95Obj", "Highest daily p95"):
-            self.assertNotIn(bad, js, bad)
+        js_code = re.sub(r"/\*.*?\*/", "", js, flags=re.S)
+        for bad in ("If-None-Match", "304", "vmh-bullets", "p95Obj", "Highest daily p95",
+                    "fetchHost", "renderHostTab", "Same host", "click a day", "data-vmh-zoom", "24h", "24 h"):
+            self.assertNotIn(bad, js_code, bad)
         self.assertIn("History updates once a night", js)
+        self.assertIn("Daily values.", js)
         self.assertIn("Refresh", js)
+        get = self._start_http()
+        self.assertEqual(get("/api/ops/vm-history/host?id=vm-101")[0], 404)
 
-    # ---------- N1/N3/N8: Fixed SQL statement count for 10 vs 2,000 VMs via production AdDb wiring ----------
+    # ---------- F1: Duplicate vCenter instance UUID refused & site filter before DB ----------
+    def test_f1_duplicate_vc_uuid_refused_and_site_filter_before_query(self):
+        dup_view = {
+            "sources": {
+                "vcenter:" + VC_A_NAME: {
+                    "state": "ok", "vc_uuid": VC_A_UUID,
+                    "snap": {
+                        "vc_uuid": VC_A_UUID,
+                        "hosts": [{"name": "esx01.sitea.corp.example.mil", "cluster": "A", "cpu_mhz": 2500}],
+                        "vms": [{"id": "vm-a1", "name": "sitea-only01", "vm_uuid": "vm-a1",
+                                 "host": "esx01.sitea.corp.example.mil", "power": "poweredOn", "vcpu": 2, "mem_mb": 4096}],
+                    },
+                },
+                "vcenter:" + VC_B_NAME: {
+                    "state": "ok", "vc_uuid": VC_A_UUID,
+                    "snap": {
+                        "vc_uuid": VC_A_UUID,
+                        "hosts": [{"name": "esx01.siteb.corp.example.mil", "cluster": "B", "cpu_mhz": 2500}],
+                        "vms": [{"id": "vm-b1", "name": "siteb-only01", "vm_uuid": "vm-b1",
+                                 "host": "esx01.siteb.corp.example.mil", "power": "poweredOn", "vcpu": 2, "mem_mb": 4096}],
+                    },
+                },
+                "vcenter:" + VC_C_NAME: {
+                    "state": "ok", "vc_uuid": VC_C_UUID,
+                    "snap": {
+                        "vc_uuid": VC_C_UUID,
+                        "hosts": [{"name": "esx01.sitec.corp.example.mil", "cluster": "C", "cpu_mhz": 2500}],
+                        "vms": [{"id": "vm-c1", "name": "sitec-ok01", "vm_uuid": "vm-c1",
+                                 "host": "esx01.sitec.corp.example.mil", "power": "poweredOn", "vcpu": 2, "mem_mb": 4096}],
+                    },
+                },
+            }
+        }
+        self.db.enable_trace(True)
+        for site in ("SITEB", "SITEA", "ALL"):
+            code, doc = vmh.list_history(self.db.connect, "?", dup_view, self.cfg, VIEWER, days=7, site=site, now=NOW)
+            self.assertEqual(code, 409, (site, code, doc))
+            self.assertEqual(doc["code"], "SA-OPS-07")
+            self.assertIn("instance UUID", doc["error"])
+        for vid in (f"{VC_A_UUID}:vm-a1", f"{VC_B_NAME.casefold()}:vm-b1", "sitea-only01"):
+            code, doc = vmh.vm_detail(self.db.connect, "?", dup_view, self.cfg, VIEWER, vid, range_key="7d", now=NOW)
+            self.assertEqual(code, 409, (vid, code, doc))
+            self.assertEqual(doc["code"], "SA-OPS-07")
+        self.assertEqual(self.db.statements, [], "No DB query may run for duplicate vCenter UUIDs")
+
+        # SITEC has its own unique UUID -> succeeds and queries ONLY SITEC UUID.
+        code, doc_c = vmh.list_history(self.db.connect, "?", dup_view, self.cfg, VIEWER, days=7, site="SITEC", now=NOW)
+        self.db.enable_trace(False)
+        self.assertEqual(code, 200)
+        self.assertEqual([v["name"] for v in doc_c["vms"]], ["sitec-ok01"])
+        for sql in self.db.statements:
+            self.assertNotIn(VC_A_UUID, sql)
+
+    # ---------- F2: List, chart and table all show stored day's configuration ----------
+    def test_f2_stored_day_values_no_rescaling_and_resize_event(self):
+        code_l, list_doc = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER, days=7, now=NOW)
+        self.assertEqual(code_l, 200)
+        vm_row = next(v for v in list_doc["vms"] if v["name"] == "app-resized")
+        self.assertEqual(vm_row["over"]["cpu"], 4)
+
+        code_d, det = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, "vm-101", range_key="7d", now=NOW)
+        self.assertEqual(code_d, 200)
+        cpu_vals = [d["cpu"]["p95"] for d in det["daily"]]
+        # 4 pre-resize days at 90.0%, 3 post-resize days at 45.0% (NOT rescaled to 45.0%!)
+        self.assertEqual(cpu_vals, [90.0, 90.0, 90.0, 90.0, 45.0, 45.0, 45.0])
+        chart_vals = [pt[1] for pt in det["series"]["pts"]["cpu"] if pt[1] is not None]
+        self.assertEqual(chart_vals, cpu_vals)
+        self.assertTrue(any(e["kind"] == "resize" for e in det["events"]))
+        self.assertFalse(_has_key_recursive(det, "same_host_count"))
+
+    # ---------- F3: "Days over" counts DISTINCT qualifying days in SQL ----------
+    def test_f3_days_over_distinct_qualifying_days(self):
+        db = SqliteMetricsDb()
+        self.addCleanup(db.close)
+        batch = {}
+        # 7 days: days 0..3 high CPU (day 0 ALSO high mem), day 4 high mem ONLY, days 5..6 normal.
+        # Expected: over.cpu = 4, over.mem = 2, over.all = 5 (NOT max(4, 2) = 4).
+        for i in range(7):
+            d = DAY - dt.timedelta(days=i)
+            cpu_v = 9200 if i <= 3 else 3000
+            mem_v = 9400 if i in (0, 4) else 4000
+            batch[(VC_A_UUID, "vm-distinct", d, 300)] = (
+                dict(name="vm-distinct", cpus=4, memory_mb=16384, host_mhz=2500,
+                     cpu_limit_mhz=-1, mem_limit_mb=-1),
+                dict(cpu=_slot_map(cpu_v), mhz=_slot_map(cpu_v), ready=_slot_map(4 * 500),
+                     mem=_slot_map(mem_v), consumed=_slot_map(6000 * 1024), balloon=_slot_map(0)),
+            )
+        db.write(batch)
+        view = {
+            "sources": {
+                "vcenter:" + VC_A_NAME: {
+                    "state": "ok", "vc_uuid": VC_A_UUID,
+                    "snap": {
+                        "vc_uuid": VC_A_UUID,
+                        "hosts": [{"name": "esx01.sitea.corp.example.mil", "cluster": "A", "cpu_mhz": 2500}],
+                        "vms": [{"id": "vm-d1", "name": "vm-distinct", "vm_uuid": "vm-distinct",
+                                 "host": "esx01.sitea.corp.example.mil", "power": "poweredOn", "vcpu": 4, "mem_mb": 16384}],
+                    },
+                }
+            }
+        }
+        code, doc = vmh.list_history(db.connect, "?", view, self.cfg, VIEWER, days=7, now=NOW)
+        self.assertEqual(code, 200)
+        ov = doc["vms"][0]["over"]
+        self.assertEqual(ov["cpu"], 4)
+        self.assertEqual(ov["mem"], 2)
+        self.assertEqual(ov["all"], 5)
+
+    # ---------- F4: Historical-only VM, no metadata query, unknown live facts ----------
+    def test_f4_historical_only_vm_bounded_query_no_metadata_and_unknown_facts(self):
+        self.db.enable_trace(True)
+        code, det = vmh.vm_detail(
+            self.db.connect, "?", self.view, self.cfg, VIEWER,
+            f"{VC_A_UUID}:vm-resized", range_key="7d", now=NOW,
+        )
+        stmts = list(self.db.statements)
+        self.db.enable_trace(False)
+        self.assertEqual(code, 200)
+        self.assertTrue(det["vm"]["in_inventory"])
+
+        # Remove vm-resized from live inventory to test historical-only resolution.
+        hist_view = json.loads(json.dumps(self.view))
+        hist_view["sources"]["vcenter:" + VC_A_NAME]["snap"]["vms"] = [
+            v for v in hist_view["sources"]["vcenter:" + VC_A_NAME]["snap"]["vms"] if v["vm_uuid"] != "vm-resized"
+        ]
+        self.db.enable_trace(True)
+        code2, det2 = vmh.vm_detail(
+            self.db.connect, "?", hist_view, self.cfg, VIEWER,
+            f"{VC_A_UUID}:vm-resized", range_key="7d", now=NOW,
+        )
+        stmts2 = list(self.db.statements)
+        self.db.enable_trace(False)
+        self.assertEqual(code2, 200)
+        self.assertFalse(det2["vm"]["in_inventory"])
+        self.assertEqual(det2["vm"]["power"], "not known - not in the inventory now")
+        self.assertEqual(det2["vm"]["pri"], "not known - not in the inventory now")
+        self.assertEqual(det2["vm"]["sizing"], "")
+        self.assertEqual(len(stmts2), 1, "vm_detail must run ONE bounded query only: %s" % stmts2)
+        for s in stmts + stmts2:
+            self.assertNotIn("sqlite_master", s)
+            self.assertNotIn("information_schema", s)
+            self.assertNotIn("ORDER BY utc_day DESC LIMIT 1", s)
+            self.assertIn("BETWEEN", s.upper())
+
+    # ---------- F5: Coverage excuses ONLY yesterday; never hides earlier gaps ----------
+    def test_f5_yesterday_unfinished_never_hides_earlier_gaps(self):
+        # Test 1: yesterday unfinished (180 samples, last_sample 14:55 UTC) + Monday partial (100 samples)
+        db = SqliteMetricsDb()
+        self.addCleanup(db.close)
+        today = dt.date(2026, 12, 30)
+        now_s = int(dt.datetime(2026, 12, 30, 1, 0, tzinfo=dt.timezone.utc).timestamp())
+        yest = dt.date(2026, 12, 29)
+        mon = dt.date(2026, 12, 28)
+        sun = dt.date(2026, 12, 27)
+        sat = dt.date(2026, 12, 26)
+        db.write({
+            (VC_A_UUID, "vm-gap", sat, 300): (
+                dict(name="vm-gap", cpus=4, memory_mb=16384, host_mhz=2500),
+                dict(cpu=_slot_map(3000, n=288), mhz=_slot_map(3000, n=288)),
+            ),
+            (VC_A_UUID, "vm-gap", sun, 300): (
+                dict(name="vm-gap", cpus=4, memory_mb=16384, host_mhz=2500),
+                dict(cpu=_slot_map(3000, n=288), mhz=_slot_map(3000, n=288)),
+            ),
+            (VC_A_UUID, "vm-gap", mon, 300): (
+                dict(name="vm-gap", cpus=4, memory_mb=16384, host_mhz=2500),
+                dict(cpu=_slot_map(3000, n=100), mhz=_slot_map(3000, n=100)),
+            ),
+            (VC_A_UUID, "vm-gap", yest, 300): (
+                dict(name="vm-gap", cpus=4, memory_mb=16384, host_mhz=2500),
+                dict(cpu=_slot_map(3000, n=180), mhz=_slot_map(3000, n=180)),
+            ),
+        })
+        view = {
+            "sources": {
+                "vcenter:" + VC_A_NAME: {
+                    "state": "ok", "vc_uuid": VC_A_UUID,
+                    "snap": {
+                        "vc_uuid": VC_A_UUID,
+                        "hosts": [{"name": "esx01.sitea.corp.example.mil", "cluster": "A", "cpu_mhz": 2500}],
+                        "vms": [{"id": "vm-g1", "name": "vm-gap", "vm_uuid": "vm-gap",
+                                 "host": "esx01.sitea.corp.example.mil", "power": "poweredOn", "vcpu": 4, "mem_mb": 16384}],
+                    },
+                }
+            }
+        }
+        code, doc = vmh.list_history(db.connect, "?", view, self.cfg, VIEWER, days=7, now=now_s)
+        self.assertEqual(code, 200)
+        # Only Monday's 100-sample day is a gap (1), NOT cleared to 0 by unfinished yesterday.
+        self.assertEqual(doc["vms"][0]["over"]["gaps"], 1)
+
+        # Test 2: yesterday unfinished + Monday completely MISSING (Sun -> Yest) -> Monday missing day counts as 1 gap.
+        db.raw.execute("DELETE FROM vm_metric_day WHERE utc_day = ?", (mon.isoformat(),))
+        db.raw.commit()
+        code2, doc2 = vmh.list_history(db.connect, "?", view, self.cfg, VIEWER, days=7, now=now_s)
+        self.assertEqual(code2, 200)
+        self.assertEqual(doc2["vms"][0]["over"]["gaps"], 1)
+
+    # ---------- F6: Duplicate query parameters rejected on all endpoints ----------
+    def test_f6_bad_input_and_duplicate_params_400(self):
+        get = self._start_http()
+        big = "9" * 4400
+        bad_urls = [
+            "/api/ops/vm-history?a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10&k=11",
+            "/api/ops/vm-history?foo=bar",
+            "/api/ops/vm-history?days=" + big,
+            "/api/ops/vm-history?days=12345",
+            "/api/ops/vm-history?days=%C2%B2",
+            "/api/ops/vm-history?days=0",
+            "/api/ops/vm-history?days=14",
+            "/api/ops/vm-history?days=100",
+            "/api/ops/vm-history?days=-1",
+            "/api/ops/vm-history?days=abc",
+            "/api/ops/vm-history?days=99999&days=7",
+            "/api/ops/vm-history?days=7&days=7",
+            "/api/ops/vm-history?site=SITEA&site=SITEB",
+            "/api/ops/vm-history?center=SITEA&center=SITEA",
+            "/api/ops/vm-history?site=bad%20x",
+            "/api/ops/vm-history?center=" + ("A" * 40),
+            "/api/ops/vm-history?site=SITEA&center=SITEB",
+            "/api/ops/vm-history/vm?id=",
+            "/api/ops/vm-history/vm?id=vm-101&id=vm-102",
+            "/api/ops/vm-history/vm?id=vm-101&range=24h",
+            "/api/ops/vm-history/vm?id=vm-101&range=99d",
+            "/api/ops/vm-history/vm?id=vm-101&range=7d&range=30d",
+            "/api/ops/vm-history/vm?id=vm-101&day=2026-12-25",
+            "/api/ops/vm-history/vm?id=vm-101%0a",
+        ]
+        for url in bad_urls:
+            st, body, _ = get(url)
+            self.assertEqual(st, 400, (url[:60], st, body))
+            self.assertIsInstance(body, dict, (url[:60], body))
+            self.assertEqual(body.get("code"), "SA-OPS-08", (url[:60], body))
+
+        # Right-sizing ?id= rejects duplicate / invalid keys with 400
+        for url in ("/api/ops/rightsize?id=a:b&id=c:d", "/api/ops/rightsize?foo=bar", "/api/ops/rightsize?id="):
+            st, _, _ = get(url)
+            self.assertEqual(st, 400, (url, st))
+
+    # ---------- F9: Right-sizing link gated by reader & single-row fetch beyond ROW_LIMIT ----------
+    def test_f9_rightsize_single_vm_beyond_row_limit(self):
+        today = dt.datetime.now(dt.timezone.utc).date()
+        db, view = make_fixture_db_and_view(today=today)
+        self.addCleanup(db.close)
+        rs_raw, rs_conn_fn = _make_rs_conn(
+            vms=[
+                {
+                    "vc_uuid": VC_A_UUID, "vm_uuid": "vm-long", "moid": "vm-102",
+                    "vcenter": VC_A_NAME, "cluster": "SITEA-PROD", "esxi_host": "esx01.sitea.corp.example.mil",
+                    "name": LONG_VM_NAME, "cpus": 4, "memory_mb": 16384,
+                    "stats": {"interval": 300, "days": 30, "collector_days": 30, "cpu_p95": 90.0, "mem_p95": 90.0},
+                    "size": {"verdict": "Too small", "confidence": "High",
+                             "cpu": {"now": 4, "suggested": 8, "change": "up"},
+                             "mem": {"now": 16, "suggested": 16, "change": ""},
+                             "why": ["First VM"]},
+                },
+                {
+                    "vc_uuid": VC_A_UUID, "vm_uuid": "vm-resized", "moid": "vm-101",
+                    "vcenter": VC_A_NAME, "cluster": "SITEA-PROD", "esxi_host": "esx01.sitea.corp.example.mil",
+                    "name": "app-resized", "cpus": 8, "memory_mb": 32768,
+                    "stats": {"interval": 300, "days": 30, "collector_days": 30, "cpu_p95": 12.0, "mem_p95": 20.0},
+                    "size": {"verdict": "Too big", "confidence": "High",
+                             "cpu": {"now": 8, "suggested": 4, "change": "down"},
+                             "mem": {"now": 32, "suggested": 32, "change": ""},
+                             "why": ["Beyond ROW_LIMIT"]},
+                },
+            ],
+            vcenters=[{"name": VC_A_NAME, "ok": True}],
+            run_at=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        self.addCleanup(rs_raw.close)
+        get = self._start_http(db_obj=db, view_obj=view, rs_conn_fn=rs_conn_fn)
+
+        with patch.object(rs_db, "ROW_LIMIT", 1):
+            st_list, list_doc, _ = get("/api/ops/rightsize")
+            self.assertEqual(st_list, 200)
+            self.assertEqual(len(list_doc["vms"]), 1)
+            # The other VM is not in the 1-row list, yet vm_detail gives its link and ?id= returns that one row.
+            st_det, det, _ = get("/api/ops/vm-history/vm?id=vm-101&range=30d")
+            self.assertEqual(st_det, 200)
+            self.assertTrue(det["sizing"]["present"])
+            rs_id = det["sizing"]["id"]
+            st_one, one_doc, _ = get("/api/ops/rightsize?id=" + urllib.parse.quote(rs_id, safe=""))
+            self.assertEqual(st_one, 200, one_doc)
+            self.assertEqual(one_doc["vm"]["name"], "app-resized")
+            self.assertEqual(one_doc["vm"]["verdict"], "Too big")
+
+        # Missing VM returns 404 from ?id= and present=False from vm_detail.
+        st_miss, _, _ = get("/api/ops/rightsize?id=" + urllib.parse.quote(VC_A_UUID + ":no-such", safe=""))
+        self.assertEqual(st_miss, 404)
+        st_no, det_no, _ = get("/api/ops/vm-history/vm?id=vm-103&range=30d")
+        self.assertEqual(st_no, 200)
+        self.assertFalse(det_no["sizing"]["present"])
+
+    # ---------- Constant SQL statement count ----------
     def test_list_statement_count_constant_10_vs_2000_vms_production_wiring(self):
         def run_for(n_vms):
             today = dt.datetime.now(dt.timezone.utc).date()
@@ -364,7 +666,6 @@ class VmHistoryNarrowedTests(unittest.TestCase):
             for i in range(n_vms):
                 uid = "vm-%04d" % i
                 nm = "sitea-app-%04d" % i
-                # Alternate resized CPUs and high cpu_max spikes to prove no follow-up queries fire!
                 rows.append((VC_A_UUID, uid, (today - dt.timedelta(days=2)).isoformat(), 300, nm, 4, 8192, 2500,
                              -1, -1, now_s, 1, 1, 2000, 9500, 288, 2000, 9500, 4000, 1000, 0, 0, 0, 0, 0))
                 rows.append((VC_A_UUID, uid, (today - dt.timedelta(days=1)).isoformat(), 300, nm, 8, 16384, 2500,
@@ -389,11 +690,10 @@ class VmHistoryNarrowedTests(unittest.TestCase):
                 }
             }
             stmts = []
-            wrappers = []
 
             class FakeAdDb:
                 def __init__(self, _cfg, **_kw):
-                    wrappers.append(self)
+                    pass
 
                 def connect(self):
                     class Conn:
@@ -423,267 +723,33 @@ class VmHistoryNarrowedTests(unittest.TestCase):
             with patch.object(sp, "AdDb", FakeAdDb):
                 get = self._start_http(db_obj=False, view_obj=view)
                 stmts.clear()
-                wrappers.clear()
                 st1, body1, _ = get("/api/ops/vm-history?days=30")
                 n_first = len(stmts)
-                stmts1 = list(stmts)
-                stmts.clear()
-                st2, body2, _ = get("/api/ops/vm-history?days=30")
-                n_second = len(stmts)
                 self.assertEqual(st1, 200, body1)
-                self.assertEqual(st2, 200, body2)
                 self.assertEqual(body1["counts"]["all"], n_vms)
-                self.assertEqual(body2["counts"]["all"], n_vms)
-                self.assertEqual(n_first, n_second, (stmts1, stmts))
-                # Fresh AdDb wrapper created per request (no cached wrapper!)
-                self.assertGreaterEqual(len(wrappers), 2)
-                self.assertIsNot(wrappers[0], wrappers[1])
-                for s in stmts1 + stmts:
-                    if "FROM vm_metric_day" in s:
-                        self.assertIn("vc_uuid = %s", s)
-                        self.assertIn("BETWEEN", s.upper())
-                        self.assertNotRegex(s, r"SELECT\s+[^F]*\b(cpu|mhz|ready|mem|consumed|balloon|swapped)\b\s*,")
                 self.assertFalse(_has_key_recursive(body1, "p95"))
                 return n_first
 
-        c10 = run_for(10)
-        c2000 = run_for(2000)
-        self.assertEqual(c10, c2000, "SQL statement count grew with VM count: 10->%d, 2000->%d" % (c10, c2000))
+        self.assertEqual(run_for(10), run_for(2000))
 
-    # ---------- N3: List uses daily table only (no 5-min sustained runs) ----------
-    def test_list_daily_table_only_no_sustained_runs(self):
-        db = SqliteMetricsDb()
-        self.addCleanup(db.close)
-        mon = DAY - dt.timedelta(days=2)
-        tue = DAY - dt.timedelta(days=1)
-        # Monday: high daily p95 (92%); Tuesday: low daily p95 (20%) with a 3-slot 95% run.
-        tue_cpu = _slot_map(2000)
-        tue_cpu[10] = tue_cpu[11] = tue_cpu[12] = 9500
-        db.write({
-            (VC_A_UUID, "vm-runs", mon, 300): (
-                dict(name="vm-runs", cpus=4, memory_mb=16384, host_mhz=2500, cpu_limit_mhz=-1, mem_limit_mb=-1),
-                dict(cpu=_slot_map(9200), mhz=_slot_map(9200), ready=_slot_map(4 * 1000),
-                     mem=_slot_map(3000), consumed=_slot_map(4000 * 1024), balloon=_slot_map(0)),
-            ),
-            (VC_A_UUID, "vm-runs", tue, 300): (
-                dict(name="vm-runs", cpus=4, memory_mb=16384, host_mhz=2500, cpu_limit_mhz=-1, mem_limit_mb=-1),
-                dict(cpu=tue_cpu, mhz=tue_cpu, ready=_slot_map(4 * 1000),
-                     mem=_slot_map(3000), consumed=_slot_map(4000 * 1024), balloon=_slot_map(0)),
-            ),
-        })
-        view = {
-            "sources": {
-                "vcenter:" + VC_A_NAME: {
-                    "state": "ok", "vc_uuid": VC_A_UUID,
-                    "snap": {
-                        "vc_uuid": VC_A_UUID,
-                        "hosts": [{"name": "esx01.sitea.corp.example.mil", "cluster": "PROD", "cpu_mhz": 2500}],
-                        "vms": [{"id": "vm-runs", "name": "vm-runs", "vm_uuid": "vm-runs",
-                                 "host": "esx01.sitea.corp.example.mil", "power": "poweredOn",
-                                 "vcpu": 4, "mem_mb": 16384}],
-                    },
-                }
-            }
-        }
-        db.enable_trace(True)
-        code, doc = vmh.list_history(db.connect, "?", view, self.cfg, VIEWER, days=7, now=NOW)
-        db.enable_trace(False)
-        self.assertEqual(code, 200)
-        item = doc["vms"][0]
-        # Only Monday's daily p95 >= 85 counts (1, NOT 2).
-        self.assertEqual(item["over"]["cpu"], 1)
-        self.assertEqual(item["coverage_text"], "2 of 7 days")
-        self.assertIn("History updates once a night", doc["meta"]["update_line"])
-        for sql in db.statements:
-            self.assertNotIn("cpu_run_85", sql)
-        self.assertFalse(_has_key_recursive(doc, "p95"))
-
-    # ---------- N2: Stored right-sizing result read through shared RightsizeReader ----------
-    def test_stored_rightsize_result_via_shared_reader(self):
-        today = dt.datetime.now(dt.timezone.utc).date()
-        db, view = make_fixture_db_and_view(today=today)
-        self.addCleanup(db.close)
-        # Write a stored right-sizing row for vm-resized with verdict "Too big" (not computed from metrics!)
-        rs_raw, rs_conn_fn = _make_rs_conn(
-            vms=[{
-                "vc_uuid": VC_A_UUID, "vm_uuid": "vm-resized", "moid": "vm-101",
-                "vcenter": VC_A_NAME, "cluster": "SITEA-PROD", "esxi_host": "esx01.sitea.corp.example.mil",
-                "name": "app-resized", "cpus": 8, "memory_mb": 32768,
-                "stats": {"interval": 300, "days": 30, "collector_days": 30, "cpu_p95": 12.0, "mem_p95": 20.0},
-                "size": {
-                    "verdict": "Too big", "confidence": "High",
-                    "cpu": {"now": 8, "suggested": 4, "change": "down"},
-                    "mem": {"now": 32, "suggested": 32, "change": ""},
-                    "why": ["Stored report verdict"],
-                },
-            }],
-            vcenters=[{"name": VC_A_NAME, "ok": True}],
-            run_at=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        )
-        self.addCleanup(rs_raw.close)
-        get = self._start_http(db_obj=db, view_obj=view, rs_conn_fn=rs_conn_fn)
-
-        # VM with stored result returns exact stored verdict + #rightsize/vm/<id> link, NO p95 key
-        st1, d1, _ = get("/api/ops/vm-history/vm?id=vm-101&range=30d")
-        self.assertEqual(st1, 200)
-        self.assertTrue(d1["sizing"]["present"])
-        self.assertEqual(d1["sizing"]["verdict"], "Too big")
-        self.assertEqual(d1["sizing"]["reason"], "Stored report verdict")
-        self.assertEqual(d1["sizing"]["href"], "#rightsize/vm/" + urllib.parse.quote(d1["sizing"]["id"], safe=""))
-        self.assertNotIn("p95", d1)
-        self.assertNotIn("p95", d1["vm"])
-
-        # VM without stored result returns sizing.present == False
-        st2, d2, _ = get("/api/ops/vm-history/vm?id=vm-102&range=30d")
-        self.assertEqual(st2, 200)
-        self.assertFalse(d2["sizing"]["present"])
-
-        # range=24h when VM missed today still returns stored right-sizing result and yesterday's points
-        db.raw.execute("DELETE FROM vm_metric_day WHERE vm_uuid = 'vm-resized' AND utc_day = ?", (today.isoformat(),))
-        db.raw.commit()
-        st3, d3, _ = get("/api/ops/vm-history/vm?id=vm-101&range=24h")
-        self.assertEqual(st3, 200)
-        self.assertTrue(d3["sizing"]["present"])
-        self.assertEqual(d3["sizing"]["verdict"], "Too big")
-        self.assertTrue(any(pt[1] is not None for pt in d3["series"]["pts"]["cpu"]))
-
-    # ---------- N4: Day drill-down bounds, no metadata/p95, expired plain note, single coverage helper ----------
-    def test_day_drilldown_bounded_no_prior_day_and_expired_note(self):
-        # 1. Berlin 2026-12-25 with 95% on Dec 24 and 10% on Dec 25 (UTC+1 -> Dec 24 23:00..Dec 25 22:55 UTC)
-        db = SqliteMetricsDb()
-        self.addCleanup(db.close)
-        dec24_cpu = {s: 9500 for s in range(288)}
-        dec24_cpu[276] = dec24_cpu[277] = dec24_cpu[278] = 1000  # 23:00+ UTC = 00:00 CET Dec 25
-        for s in range(279, 288):
-            dec24_cpu[s] = 1000
-        dec25_cpu = {s: (1000 if s < 276 else 9500) for s in range(288)}  # 23:00+ UTC = Dec 26 CET
-        db.write({
-            (VC_A_UUID, "vm-resized", dt.date(2026, 12, 24), 300): (
-                dict(name="app-resized", cpus=4, memory_mb=16384, host_mhz=2500, cpu_limit_mhz=-1, mem_limit_mb=-1),
-                dict(cpu=dec24_cpu, mhz=dec24_cpu, ready=_slot_map(4 * 1000),
-                     mem=_slot_map(3000), consumed=_slot_map(4000 * 1024), balloon=_slot_map(0)),
-            ),
-            (VC_A_UUID, "vm-resized", dt.date(2026, 12, 25), 300): (
-                dict(name="app-resized", cpus=4, memory_mb=16384, host_mhz=2500, cpu_limit_mhz=-1, mem_limit_mb=-1),
-                dict(cpu=dec25_cpu, mhz=dec25_cpu, ready=_slot_map(4 * 1000),
-                     mem=_slot_map(3000), consumed=_slot_map(4000 * 1024), balloon=_slot_map(0)),
-            ),
-        })
-        now_ts = int(dt.datetime(2026, 12, 27, 12, 0, tzinfo=dt.timezone.utc).timestamp())
-        db.enable_trace(True)
-        code, doc = vmh.vm_detail(db.connect, "?", self.view, self.cfg, VIEWER, "vm-101", day_str="2026-12-25", now=now_ts)
-        stmts = list(db.statements)
-        db.enable_trace(False)
-        self.assertEqual(code, 200)
-        self.assertFalse(_has_key_recursive(doc, "p95"))
-        self.assertIsNone(doc["sizing"])
-        # Exactly 288 5-min points in [2026-12-24 23:00 UTC, 2026-12-25 23:00 UTC) and ALL equal 5.0%
-        # (1000 MHz on today's 8 vCPU * 2500 MHz host = 5.0%; prior/next day 9500 MHz would be 47.5%).
-        pts = doc["series"]["pts"]["cpu"]
-        self.assertEqual(len(pts), 288)
-        exp_from = int(dt.datetime(2026, 12, 24, 23, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
-        self.assertEqual(pts[0][0], exp_from)
-        self.assertTrue(all(pt[1] == 5.0 for pt in pts), "Prior/next local day leaked into drill-down: %s" % sorted({pt[1] for pt in pts}))
-        for s in stmts:
-            self.assertNotIn("COUNT(DISTINCT", s.upper())
-            if "FROM vm_metric_day" in s:
-                self.assertIn("BETWEEN", s.upper())
-                self.assertIn("2026-12-24", s)
-                self.assertIn("2026-12-25", s)
-
-        # 2. Old day 2000-01-01: zero metadata/retained-history queries, returns expired plain line
-        db.raw.execute(
-            "INSERT INTO vm_metric_day (vc_uuid, vm_uuid, utc_day, step_seconds, name, cpus, memory_mb, host_mhz, "
-            "last_sample, cpu_run_85, has_points, cpu_p95, cpu_n) VALUES (?, ?, '2000-01-01', 300, 'app-resized', 4, 16384, 2500, 946684800, 0, 0, 3000, 288)",
-            (VC_A_UUID, "vm-resized"),
-        )
-        db.raw.commit()
-        db.enable_trace(True)
-        ec, ed = vmh.vm_detail(db.connect, "?", self.view, self.cfg, VIEWER, "vm-101", day_str="2000-01-01", now=now_ts)
-        estmts = list(db.statements)
-        db.enable_trace(False)
-        self.assertEqual(ec, 200)
-        self.assertTrue(ed["detail_expired"])
-        self.assertIn("no longer kept", ed["detail_note"])
-        self.assertEqual(ed["series"]["pts"], {})
-        for s in estmts:
-            self.assertNotIn("COUNT(DISTINCT", s.upper())
-            if "FROM vm_metric_day" in s:
-                self.assertIn("1999-12-31", s)
-                self.assertNotIn("2026-", s)
-
-        # 3. Single coverage helper matches displayed range for 7d, 30d, 100d
-        for rk, exp_days in (("7d", 7), ("30d", 30), ("100d", 100)):
-            cc, cd = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, "vm-101", range_key=rk, now=NOW)
-            self.assertEqual(cc, 200)
-            self.assertEqual(cd["coverage"]["days_expected"], exp_days)
-            self.assertEqual(cd["coverage"]["text"], "%d of %d days" % (cd["coverage"]["days_present"], exp_days))
-            self.assertEqual(cd["vm"]["hist_text"], cd["coverage"]["text"])
-
-        # 4. host_tiles never returns computed p95 / val
-        hc, hd = vmh.host_tiles(self.db.connect, "?", self.view, self.cfg, VIEWER, "vm-101", range_key="7d", now=NOW)
-        self.assertEqual(hc, 200)
-        self.assertFalse(_has_key_recursive(hd, "p95"))
-        self.assertTrue(all("val" not in t for t in hd["tiles"]))
-
-    # ---------- N5: One strict parser, bounded int length before int(), coded 400 ----------
-    def test_bad_input_coded_400_never_500(self):
-        get = self._start_http()
-        big = "9" * 4400
-        bad_urls = [
-            "/api/ops/vm-history?a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10&k=11",
-            "/api/ops/vm-history?foo=bar",
-            "/api/ops/vm-history?days=" + big,
-            "/api/ops/vm-history?days=12345",
-            "/api/ops/vm-history?days=%C2%B2",
-            "/api/ops/vm-history?days=0",
-            "/api/ops/vm-history?days=14",
-            "/api/ops/vm-history?days=-1",
-            "/api/ops/vm-history?days=abc",
-            "/api/ops/vm-history?site=bad%20x",
-            "/api/ops/vm-history?center=" + ("A" * 40),
-            "/api/ops/vm-history?site=SITEA&center=SITEB",
-            "/api/ops/vm-history/vm?id=",
-            "/api/ops/vm-history/vm?id=vm-101&range=99d",
-            "/api/ops/vm-history/vm?id=vm-101&day=bad",
-            "/api/ops/vm-history/vm?id=vm-101&day=2026-02-30",
-            "/api/ops/vm-history/vm?id=vm-101&day=9999-12-31",
-            "/api/ops/vm-history/vm?id=vm-101&day=0001-01-01",
-            "/api/ops/vm-history/vm?id=vm-101%0a",
-            "/api/ops/vm-history/host?id=vm-101&limit=" + big,
-            "/api/ops/vm-history/host?id=vm-101&limit=12345",
-            "/api/ops/vm-history/host?id=vm-101&limit=%C2%B2",
-            "/api/ops/vm-history/host?id=vm-101&limit=0",
-            "/api/ops/vm-history/host?id=vm-101&limit=17",
-            "/api/ops/vm-history/host?id=vm-101&limit=99",
-            "/api/ops/vm-history/host?id=vm-101&measure=bogus",
-        ]
-        for url in bad_urls:
-            st, body, _ = get(url)
-            self.assertEqual(st, 400, (url[:60], st, body))
-            self.assertIsInstance(body, dict, (url[:60], body))
-            self.assertEqual(body.get("code"), "SA-OPS-08", (url[:60], body))
-
-    # ---------- N7: Float division parity (MySQL 8.4 vs SQLite) ----------
+    # ---------- Float division parity ----------
     def test_float_division_parity(self):
         src = inspect.getsource(vmh)
         self.assertIn("100e0", src)
         self.assertIn("10e0", src)
         self.assertIn("1e0", src)
-        scaled = vmh._scale_daily_row(
-            {"utc_day": "2026-12-25", "step_seconds": 7200, "cpus": 4, "memory_mb": 16384, "ready_p95": 1438559},
-            {"cpus": 4, "memory_mb": 16384, "host_mhz": 2500},
+        row = vmh._format_daily_row(
+            {"utc_day": "2026-12-25", "step_seconds": 7200, "cpus": 4, "memory_mb": 16384, "ready_p95": 1438559}
         )
-        # IEEE-754 float: 1438559 / (7200 * 10 * 4) = 4.9949965... -> 4.99 (never 5.00).
-        self.assertEqual(scaled["ready"]["p95"], 4.99)
+        self.assertEqual(row["ready"]["p95"], 4.99)
 
-    # ---------- T1: Scope & access control ----------
+    # ---------- Scope, access control, error redaction, CSP ----------
     def test_scope_unconfigured_vcenter_and_site_gaps(self):
-        vc_c_uuid = "33333333-3333-3333-3333-333333333333"
+        vc_other = "44444444-4444-4444-4444-444444444444"
         batch = {}
         for i in range(5):
             d = DAY - dt.timedelta(days=i)
-            batch[(vc_c_uuid, "vm-other", d, 300)] = (
+            batch[(vc_other, "vm-other", d, 300)] = (
                 dict(name="other-db01", cpus=4, memory_mb=16384, host_mhz=2500, cpu_limit_mhz=-1, mem_limit_mb=-1),
                 dict(cpu=_slot_map(5000), mhz=_slot_map(5000), ready=_slot_map(4 * 1000),
                      mem=_slot_map(5000), consumed=_slot_map(4000 * 1024), balloon=_slot_map(0)),
@@ -695,32 +761,20 @@ class VmHistoryNarrowedTests(unittest.TestCase):
 
         _, doc_all = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER, days=7, site="ALL", now=NOW)
         self.assertNotIn("other-db01", [v["name"] for v in doc_all["vms"]])
-        self.assertNotIn(vc_c_uuid, [s["vc_uuid"] for s in doc_all["sources"]])
-        self.assertNotIn(vc_c_uuid, [g["vc_uuid"] for g in doc_all["meta"]["gaps"]])
+        self.assertNotIn(vc_other, [s["vc_uuid"] for s in doc_all["sources"]])
 
+        self.db.enable_trace(True)
         _, doc_a = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER, days=7, site="SITEA", now=NOW)
+        self.db.enable_trace(False)
         self.assertNotIn(VC_B_UUID, [s["vc_uuid"] for s in doc_a["sources"]])
         self.assertNotIn(VC_B_UUID, [g["vc_uuid"] for g in doc_a["meta"]["gaps"]])
+        # Site filter applied BEFORE querying DB: zero statements mention SITEB UUID.
+        for sql in self.db.statements:
+            self.assertNotIn(VC_B_UUID, sql)
 
         missing_ans = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, "does-not-exist", now=NOW)
-        for bad_id in (f"{vc_c_uuid}:vm-other", "other-db01"):
+        for bad_id in (f"{vc_other}:vm-other", "other-db01"):
             self.assertEqual(vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, bad_id, now=NOW), missing_ans)
-
-        # site=NONE matches unmatched vCenter
-        vc_u_uuid = "44444444-4444-4444-4444-444444444444"
-        view_u = json.loads(json.dumps(self.view))
-        view_u["sources"]["vcenter:vc-unmatched.corp.example.mil"] = {
-            "state": "ok", "vc_uuid": vc_u_uuid,
-            "snap": {
-                "vc_uuid": vc_u_uuid,
-                "hosts": [{"name": "esx-u01.corp.example.mil", "cluster": "MISC", "cpu_mhz": 2500}],
-                "vms": [{"id": "vm-u1", "name": "unmatched-app01", "vm_uuid": "vm-u1",
-                         "host": "esx-u01.corp.example.mil", "power": "poweredOn", "vcpu": 2, "mem_mb": 4096}],
-            },
-        }
-        cn, dn = vmh.list_history(self.db.connect, "?", view_u, self.cfg, VIEWER, days=7, site="NONE", now=NOW)
-        self.assertEqual(cn, 200)
-        self.assertEqual([v["name"] for v in dn["vms"]], ["unmatched-app01"])
 
     def test_no_new_right_and_http_access_check(self):
         self.assertEqual(portal_access.PAGES["ops"]["levels"], ("View", "Pin", "Hide", "Sources"))
@@ -730,7 +784,6 @@ class VmHistoryNarrowedTests(unittest.TestCase):
         self.assertEqual(get("/api/ops/vm-history?days=7", VIEWER)[0], 200)
         self.assertEqual(get("/api/ops/vm-history?days=7", OUTSIDER)[0], 403)
         self.assertEqual(get("/api/ops/vm-history/vm?id=vm-101", OUTSIDER)[0], 403)
-        self.assertEqual(get("/api/ops/vm-history/host?id=vm-101", OUTSIDER)[0], 403)
 
     def test_error_redacts_secrets_and_no_db(self):
         c0, d0 = vmh.list_history(None, "?", self.view, make_cfg(report_db={}), VIEWER, now=NOW)

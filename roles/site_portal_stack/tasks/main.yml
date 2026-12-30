@@ -822,8 +822,7 @@
       - {src: "{{ role_path }}/../vmware_vm/module_utils/site_vm_rightsize_db.py", dest: site_vm_rightsize_db.py}
       - {src: ops_rightsize.py, dest: ops_rightsize.py}
       - {src: ops_pins.py, dest: ops_pins.py}                              # 1.194.0: team-shared VI & NetApp pins (ops-pins.json)
-      - {src: ops_vm_history.py, dest: ops_vm_history.py}                  # 1.207.0: live VM performance history (n6)
-      - {src: "{{ role_path }}/../../roles/vmware_vm/module_utils/site_vm_metrics_db.py", dest: site_vm_metrics_db.py}
+      - {src: ops_vm_history.py, dest: ops_vm_history.py}                  # 1.207.0: live VM performance history (daily only)
       - {src: static/ops-common.css, dest: static/ops-common.css}
       - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
       - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
@@ -1593,7 +1592,6 @@
       PORTAL_OPS_UNMANAGE_FLAG_HOURS: "{{ portal_ops_unmanage_flag_hours | default(8) | int | string }}"                                              # 1.150.0
       PORTAL_OPS_GROUPS: "{{ portal_ops_groups | default({}, true) | to_json }}"                                                                       # 1.159.0
       PORTAL_OPS_GROUP_DEFAULT: "{{ portal_ops_group_default | default('cluster', true) | string | trim | lower }}"                                     # 1.177.0
-      PORTAL_VM_METRICS_POINT_DAYS: "{{ vm_metrics_point_days | default(100) | int | string }}"                                                         # 1.207.0
       PORTAL_VM_METRICS_SUMMARY_DAYS: "{{ vm_metrics_summary_days | default(400) | int | string }}"                                                     # 1.207.0
       PORTAL_VM_RIGHTSIZE_CPU_HIGH_PCT: "{{ vm_rightsize_cpu_high_pct | default(85) | float | string }}"                                                # 1.207.0
       PORTAL_VM_RIGHTSIZE_MEM_HIGH_PCT: "{{ vm_rightsize_mem_high_pct | default(90) | float | string }}"                                                # 1.207.0

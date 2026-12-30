@@ -132,7 +132,7 @@ assert cur.fetchall() == original
 conn.close()
 print("PASS - separate Aria schema, repeat import, whole-day selection and independent pruning")
 
-# 1.207.0: verify all narrowed ops_vm_history SQL queries under MySQL 8.4 ONLY_FULL_GROUP_BY as report_reader
+# 1.207.0: verify all daily-only ops_vm_history SQL queries under MySQL 8.4 ONLY_FULL_GROUP_BY as report_reader
 import types
 sys.path.insert(0, "roles/site_portal_stack/files")
 import ops_vm_history as vmh
@@ -140,7 +140,6 @@ cfg = types.SimpleNamespace(
     report_db={"host": "sock"},
     tz=dt.timezone.utc,
     tz_name="Europe/Berlin",
-    vm_metrics_point_days=100,
     vm_metrics_summary_days=400,
     vm_rightsize_limits={},
     wall_opts={},
@@ -163,19 +162,43 @@ view = {
 }
 def r_connect():
     return connect("report_reader", pw)
-for days in (7, 30, 100):
+for days in (7, 30):
     code, doc = vmh.list_history(r_connect, "%s", view, cfg, "USER1", days=days, now=NOW)
     assert code == 200 and doc["ok"] and len(doc["vms"]) >= 1, (days, code, doc)
     assert "p95" not in doc
-for rk in ("24h", "7d", "30d", "100d"):
+for rk in ("7d", "30d", "100d"):
     code, doc = vmh.vm_detail(r_connect, "%s", view, cfg, "USER1", "vm-0", range_key=rk, now=NOW)
     assert code == 200 and doc["ok"] and doc["vm"]["name"] == "app0000", (rk, code, doc)
     assert "p95" not in doc
-code, doc = vmh.vm_detail(r_connect, "%s", view, cfg, "USER1", "vm-0", day_str=DAY.isoformat(), now=NOW)
-assert code == 200 and doc["ok"] and "p95" not in doc, (code, doc)
-for rk in ("24h", "7d", "30d", "100d"):
-    code, doc = vmh.host_tiles(r_connect, "%s", view, cfg, "USER1", "vm-0", range_key=rk, measure="cpu", now=NOW)
-    assert code == 200 and doc["ok"] and len(doc["tiles"]) == 1, (rk, code, doc)
+# F3 smoke: 4 CPU-high days + 1 separate memory-high day => Days over (all) == 5 under ONLY_FULL_GROUP_BY
+conn_f3 = connect("report_writer", pw)
+f3_batch = {}
+for i in range(7):
+    d = DAY - dt.timedelta(days=i)
+    cpu_v = 9200 if i <= 3 else 3000
+    mem_v = 9400 if i == 4 else 4000
+    f3_batch[("vc", "vm-f3", d, 300)] = (
+        dict(name="app-f3", cpus=4, memory_mb=16384, host_mhz=2500),
+        dict(cpu=samples(cpu_v, 288), mhz=samples(cpu_v, 288), mem=samples(mem_v, 288)),
+    )
+db.write(conn_f3, f3_batch)
+conn_f3.close()
+f3_view = {
+    "sources": {
+        "vcenter:vc01.sitea.corp.example.mil": {
+            "state": "ok", "vc_uuid": "vc",
+            "snap": {
+                "vc_uuid": "vc",
+                "hosts": [{"name": "esx01.sitea.corp.example.mil", "cluster": "PROD", "cpu_mhz": 2500}],
+                "vms": [{"id": "vm-f3", "name": "app-f3", "vm_uuid": "vm-f3",
+                         "host": "esx01.sitea.corp.example.mil", "power": "poweredOn", "vcpu": 4, "mem_mb": 16384}],
+            },
+        }
+    }
+}
+code_f3, doc_f3 = vmh.list_history(r_connect, "%s", f3_view, cfg, "USER1", days=7, now=NOW)
+f3_vm = next(v for v in doc_f3["vms"] if v["vm_uuid"] == "vm-f3")
+assert code_f3 == 200 and f3_vm["over"]["cpu"] == 4 and f3_vm["over"]["mem"] == 1 and f3_vm["over"]["all"] == 5, f3_vm
 # Float division parity check (ready_p95=1438559, 4 vCPU, 7200s -> 4.99, not 5.00)
 conn_w = connect("report_writer", pw)
 cur_w = conn_w.cursor()
@@ -184,5 +207,5 @@ cur_w.execute(
 )
 assert float(cur_w.fetchone()[0]) == 4.99
 conn_w.close()
-print("PASS - ops_vm_history MySQL 8.4 ONLY_FULL_GROUP_BY + float division smoke as report_reader")
+print("PASS - ops_vm_history MySQL 8.4 ONLY_FULL_GROUP_BY + F3 distinct days + float division smoke as report_reader")
 PY
