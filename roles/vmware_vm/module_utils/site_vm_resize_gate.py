@@ -36,8 +36,16 @@ def current_job(job):
 def variables(job):
     values = job.get("extra_vars")
     if isinstance(values, str):
-        values = strict_json(values)
-    require(isinstance(values, dict) and not any(k.startswith(("_resize", "_vm_prot")) for k in values),
+        # A template without prompts keeps its Variables box as typed: JSON, YAML or only comments.
+        if values.lstrip().startswith("{"):
+            values = strict_json(values)
+        else:
+            try:
+                import yaml
+                values = yaml.safe_load(values) or {}
+            except Exception:
+                values = None
+    require(isinstance(values, dict) and not any(str(k).startswith(("_resize", "_vm_prot")) for k in values),
             20, "Remove reserved resize variables and start a new workflow.")
     return values
 
@@ -114,6 +122,9 @@ def history(api, req, p):
     require(result["version"] == 1 and str(result["apply_job"]) == str(job), 3,
             "The apply result does not match. Check the original job ID.")
     _, artifacts, original = verify(api, result["workflow_job"], job, p["workflow_name"], 10, historical=True)
+    old, this = (read(api, "jobs/%d/" % int(i)) for i in (job, p["job_id"]))
+    require(this.get("organization") and all(old.get(k) == this.get(k) for k in ("organization", "project")), 3,
+            "The resize job belongs to another organization or project. Choose the original resize job.")
     require(original["restore_job"] is None, 3, "A restore cannot be restored. Choose the original resize job.")
     require(equal((artifacts or {}).get("vm_resize_result"), result), 3, "The result changed. Check the saved job.")
     saved = {key(r): r for r in original["vms"]}
@@ -129,16 +140,16 @@ def history(api, req, p):
     return out
 
 
-def evidence(p, req=None, text=None):
+def evidence(p, survey=False):
     try:
         api = controller(p)
-        if req is None:
-            req, _, _ = verify(api, p["workflow_id"], p["job_id"], p["workflow_name"], p["cap"], p["plan"])
-        elif p["workflow_id"]:
+        if survey:
+            # Read the answers in AAP. Templating them in the playbook could run a lookup.
             variables(read(api, "jobs/%s/" % p["job_id"]))
             inputs = variables(read(api, "workflow_jobs/%s/" % p["workflow_id"]))
-            require(inputs.get("vm_resize_request") == text and inputs.get("portal_requested_by", "") == p["actor"],
-                    20, "The survey changed during templating. Submit plain text in a new workflow.")
+            req = request(inputs.get("vm_resize_request"), p["cap"])
+            return req, history(api, req, p), inputs.get("portal_requested_by")
+        req, _, _ = verify(api, p["workflow_id"], p["job_id"], p["workflow_name"], p["cap"], p["plan"])
         return req, history(api, req, p)
     except Refused:
         raise

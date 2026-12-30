@@ -192,6 +192,6 @@ def plan_rows(sessions, p, req, history, applying=False):
                     pass
             refused.append(dict(vc_uuid=row["vc_uuid"], vm_uuid=row["vm_uuid"], name=name,
                                 code=exc.code, why=exc.why))
-    if not applying:
-        partners(rows, p["groups"])
+    members = [i for r in rows for i in r["partner_groups"]]
+    require(len(set(members)) == len(members), 10, "Select only one partner per group.")
     return rows, refused

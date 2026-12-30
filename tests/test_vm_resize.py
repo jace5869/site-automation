@@ -399,6 +399,29 @@ class Policy(Clock):
         self.assertEqual(self.apply(row)["result"]["code"], "SA-RESIZE-11")
         self.assertFalse(self.vm.calls)
 
+    def test_reconnect_uses_the_current_name(self):
+        row = dict(self.inspect(), vcenter="old.corp.example.mil")
+        p = dict(OPTIONS, validate_certs=True, plan=dict(vms=[row]), batch=dict(results=[], stopped=False), phase="apply",
+                 expected_key=VC + ":" + VM)
+        found = []
+
+        def change(approved, options, snapshot, cancelled, reconnect):
+            for ok in (True, False):
+                with patch.object(module, "locate", side_effect=None if ok else ConnectionError, return_value=(1, 2, self.vm)):
+                    try:
+                        found.append(reconnect())
+                    except ConnectionError:
+                        closed.assert_called_once()
+            return Mock(run=lambda preview: module.outcome(approved, "changed"))
+
+        with patch.object(module, "evidence", return_value=(REQ, {})), patch.object(module, "centers") as centers, \
+                patch.object(module, "Change", side_effect=change), patch.object(module.vc, "disconnect") as closed, \
+                patch.object(module.vc, "connect", return_value=Mock(RetrieveContent=lambda: self.vm.content)) as login:
+            centers.return_value.__enter__.return_value = self.vm.sessions
+            module.apply(p, False, lambda: False)
+            self.assertEqual({c.args[0] for c in login.call_args_list}, {"vc01.corp.example.mil"})
+            self.assertEqual((found, closed.call_count), ([self.vm], 2))
+
     def test_expected_key_and_current_partners(self):
         row = self.inspect()
         with self.assertRaisesRegex(policy.Refused, "RESIZE-20"):
@@ -408,6 +431,13 @@ class Policy(Clock):
             with self.assertRaisesRegex(policy.Refused, "RESIZE-10"):
                 self.apply(row, phase=phase, plan=dict(vms=[row, second]), groups=[["app01", "app02"]])
         policy.partners([dict(row, partner_groups=[1]), dict(second, partner_groups=[1])], [])
+        # The inventory names differ from the guest names in the list.
+        for applying in (False, True):
+            with patch.object(live, "inspect", side_effect=[(None, dict(row, name=n, partner_groups=[1]))
+                                                            for n in ("vm-a", "vm-b")]), \
+                    self.assertRaisesRegex(policy.Refused, "RESIZE-10"):
+                live.plan_rows({}, dict(OPTIONS, groups=[["app01", "app02"]]), dict(REQ, vms=[ROW, dict(ROW, vm_uuid=RUN)]),
+                               {}, applying=applying)
         self.assertFalse(self.vm.calls)
 
     def test_cancel_after_verified_result_stops_only_batch(self):

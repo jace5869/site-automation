@@ -28,8 +28,8 @@ is off at the requested size with the expected layout and no active task.
 It tries to restore the old size once and resumes trying to start the VM.
 A lost reply alone never triggers a restore.
 A running VM stays on even if Tools never answers.
-**Put the old size back** requires the original apply job's saved result, the same
-VM inventory ID and a new approval. A restore cannot itself be restored.
+**Put the old size back** requires the original apply job's saved result from the same
+organization and project, the same VM inventory ID and a new approval. A restore cannot itself be restored.
 
 ## Set up
 
@@ -47,6 +47,7 @@ VM inventory ID and a new approval. A restore cannot itself be restored.
    Keep both jobs and the workflow in the same organization.
    Grant launch rights on the workflow only. Keep Variables prompts off and concurrent
    apply jobs disabled. The two survey fields are `vm_resize_request` and `portal_requested_by`.
+   The check job reads both answers from AAP as plain text and never runs them as a template.
 4. List AAP, vCenter and other management VMs in `vmware_protected_vms`.
    Set `vm_resize_partner_groups` to lists of partner names or VM instance UUIDs,
    for example `[[app01, app02]]`. Check unknown partners before approving.

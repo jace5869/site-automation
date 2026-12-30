@@ -26,9 +26,7 @@
       min_vcpus_windows: "{{ vm_rightsize_min_vcpus_windows | int }}"
       min_mem_gb: "{{ vm_rightsize_min_mem_gb | float }}"
       min_mem_gb_windows: "{{ vm_rightsize_min_mem_gb_windows | float }}"
-    request_b64: "{{ vm_resize_request | default('') | b64encode }}"
     aap_user: "{{ awx_user_name | default('AAP') }}"
-    actor: "{{ portal_requested_by | default('') }}"
   register: _resize_check
 
 - name: VM resize | now after approval

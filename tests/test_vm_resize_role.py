@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Real localhost playbooks, with only the external services replaced in the module process."""
-import base64
 from contextlib import redirect_stdout
 from copy import deepcopy
 import io
@@ -82,8 +81,7 @@ class Gate(unittest.TestCase):
             self.assertEqual(exc.exception.code, 0, out.getvalue())
             return json.loads(out.getvalue())
 
-        data = base64.b64encode(json.dumps(REQ).encode()).decode()
-        self.assertEqual(call("check", request_b64=data, actor="operator")["plan"], self.plan)
+        self.assertEqual(call("check")["plan"], self.plan)
         db.side_effect = AssertionError
         opts["job_id"] = "8103"
         batch = call("preflight", plan=self.plan)["batch"]
@@ -142,27 +140,53 @@ class Gate(unittest.TestCase):
                     policy.Refused, "RESIZE-20"):
                 self.verify()
 
-    def test_check_compares_raw_survey(self):
-        p = dict(workflow_id="8100", job_id="8101", actor="operator", cap=10,
-                 request_b64=base64.b64encode(json.dumps(REQ).encode()).decode())
-        for field in ("portal_requested_by", "vm_resize_request"):
-            raw = dict(portal_requested_by="operator", vm_resize_request=json.dumps(REQ))
-            raw[field] = "{{ survey }}"
-            with patch.dict(self.data["workflow_jobs/8100/"], extra_vars=raw), patch.object(
-                    gate, "controller", return_value=self.api), self.assertRaisesRegex(policy.Refused, "RESIZE-20"):
-                module.check(p, False)
+    def test_check_reads_raw_survey(self):
+        p = dict(OPTIONS, workflow_id="8100", job_id="8101", workflow_name=WORKFLOW, cap=10)
+        run = self.data["workflow_jobs/8100/"]
+        with patch.object(gate, "controller", return_value=self.api):
+            self.assertEqual(gate.evidence(p, survey=True), (REQ, {}, "operator"))
+            for diff in (dict(portal_requested_by="{{ lookup('env', 'HOME') }}"), dict(vm_resize_request="{{ survey }}"),
+                         dict(vm_resize_request=json.dumps(dict(REQ, reason="{{ lookup('env', 'HOME') }}")))):
+                raw = dict(portal_requested_by="operator", vm_resize_request=json.dumps(REQ))
+                raw.update(diff)
+                with patch.dict(run, extra_vars=json.dumps(raw)), self.assertRaisesRegex(policy.Refused, "RESIZE-01"):
+                    module.check(p, False)
+        text = (ROOT / "roles/vmware_vm/tasks/resize_check.yml").read_text()
+        self.assertNotIn("vm_resize_request", text)
+        self.assertNotIn("portal_requested_by", text)
+
+    def test_job_variables_as_typed(self):
+        comments = (ROOT / "aap/extra_vars/vm_resize_apply.yml").read_text()
+        for text in ("", "---", comments, "---\nvmware_validate_certs: true\n", "{}"):
+            for job in ("jobs/8101/", "jobs/8103/"):
+                with patch.dict(self.data[job], extra_vars=text):
+                    self.assertEqual(self.verify()[0], REQ)
+        for text in ("_resize_step: {}", "- a", "a: [", "a: 1\n_vm_prot: {}"):
+            with patch.dict(self.data["jobs/8103/"], extra_vars=text), self.assertRaisesRegex(policy.Refused, "RESIZE-20"):
+                self.verify()
+
+    def test_restore_stays_in_organization_and_project(self):
+        job = self.data["jobs/8103/"]
+        row = dict(self.plan["vms"][0], final_cpu=4, final_memory_mb=8192, outcome="changed")
+        job.update(status="successful", artifacts=dict(vm_resize_result=dict(
+            version=1, workflow_job="8100", apply_job="8103", results=[row])))
+        p = dict(workflow_name=WORKFLOW, job_id="8201")
+        for diff in (dict(organization=2, project=9), dict(organization=1, project=8), dict(organization=None, project=9)):
+            self.data["jobs/8201/"] = diff
+            with self.assertRaisesRegex(policy.Refused, "RESIZE-03.*another"):
+                gate.history(self.api, dict(REQ, restore_job=8103), p)
 
     def test_no_result_or_nested_restore(self):
         req = dict(REQ, restore_job=8103)
         with self.assertRaisesRegex(policy.Refused, "RESIZE-03.*no saved"):
-            gate.history(self.api, req, dict(workflow_name=WORKFLOW))
+            gate.history(self.api, req, dict(workflow_name=WORKFLOW, job_id="8101"))
         result = dict(version=1, workflow_job="8100", apply_job="8103", results=[])
         job = self.data["jobs/8103/"]
         job.update(status="successful", artifacts=dict(vm_resize_result=result))
         self.data["jobs/8101/"]["artifacts"]["vm_resize_plan"]["restore_job"] = 7003
         self.data["workflow_jobs/8100/"]["extra_vars"] = dict(vm_resize_request=json.dumps(dict(REQ, restore_job=7003)))
         with self.assertRaisesRegex(policy.Refused, "RESIZE-03"):
-            gate.history(self.api, req, dict(workflow_name=WORKFLOW))
+            gate.history(self.api, req, dict(workflow_name=WORKFLOW, job_id="8101"))
 
     def test_wrong_job_or_replay(self):
         for path, diff in [("jobs/8101/", dict(status="failed")), ("jobs/8101/", dict(id=8301)),
@@ -186,9 +210,9 @@ class Gate(unittest.TestCase):
         job.update(status="failed", artifacts=dict(vm_resize_result=dict(
             version=1, workflow_job="8100", apply_job="8103", results=[row])))
         req = dict(REQ, restore_job=8103)
-        self.assertEqual(gate.history(self.api, req, dict(workflow_name=WORKFLOW))[(VC, VM)]["old_cpu"], 8)
+        self.assertEqual(gate.history(self.api, req, dict(workflow_name=WORKFLOW, job_id="8101"))[(VC, VM)]["old_cpu"], 8)
         del row["moid"]
-        saved = gate.history(self.api, req, dict(workflow_name=WORKFLOW))
+        saved = gate.history(self.api, req, dict(workflow_name=WORKFLOW, job_id="8101"))
         self.assertEqual(saved[(VC, VM)]["moid"], "vm-42")
         vm = Machine()
         vm._moId = "vm-43"
@@ -197,7 +221,7 @@ class Gate(unittest.TestCase):
             live.inspect(vm.sessions, OPTIONS, req, dict(ROW, new_cpu=8, new_memory_mb=16384), saved)
         row["old_cpu"] = 10
         with self.assertRaises(policy.Refused):
-            gate.history(self.api, req, dict(workflow_name=WORKFLOW))
+            gate.history(self.api, req, dict(workflow_name=WORKFLOW, job_id="8101"))
 
     def test_report_failure_is_fatal(self):
         with patch.object(live.site_report_db, "connect", side_effect=ConnectionError), self.assertRaisesRegex(

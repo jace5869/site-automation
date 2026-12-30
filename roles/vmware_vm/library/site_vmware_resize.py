@@ -2,14 +2,13 @@
 # -*- coding: utf-8 -*-
 """Workflow 55. Each apply invocation owns the whole power cycle of one VM."""
 
-import base64
 import signal
 from contextlib import ExitStack
 
 from ansible.module_utils import site_vcenters as vc
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_vm_resize import (
-    key, now, partners, plain, request, require, stamp, summary, valid_id,
+    key, now, partners, plain, require, stamp, summary, valid_id,
 )
 from ansible.module_utils.site_vm_resize_change import Change, error, outcome
 from ansible.module_utils.site_vm_resize_gate import current_job, equal, evidence
@@ -18,13 +17,11 @@ from ansible.module_utils.site_vm_resize_live import centers, inspect, locate, p
 
 def check(p, preview):
     current_job(p["job_id"])
-    text = base64.b64decode(p["request_b64"]).decode("utf-8")
-    req = request(text, p["cap"])
-    actor = p["actor"] or p.get("aap_user") or "AAP"
-    require(plain(actor), 1, "The requester is invalid. Check the workflow survey.")
-    require(preview or (valid_id(p["workflow_id"]) and valid_id(p["job_id"])), 17,
+    require(valid_id(p["workflow_id"]) and valid_id(p["job_id"]), 17,
             "Launch VM - resize (approved) to create a plan.")
-    history = evidence(p, req, text)[1] if p["workflow_id"] or req["restore_job"] is not None else {}
+    req, history, actor = evidence(p, survey=True)
+    actor = actor or p.get("aap_user") or "AAP"
+    require(plain(actor), 1, "The requester is invalid. Check the workflow survey.")
     with centers(p) as sessions:
         rows, refused = plan_rows(sessions, p, req, history)
     plan = dict(version=1, workflow_job=p["workflow_id"], check_job=p["job_id"], requested_by=actor,
@@ -69,11 +66,17 @@ def apply(p, preview, cancelled):
         evidence(p)
         with centers(p) as sessions, ExitStack() as recovery:
             def reconnect():
-                name = approved["vcenter"]
+                # The configured name can differ from the approved one. Use the session that found the VM.
+                name = sessions[key(approved)[0]][0]
                 si = vc.connect(name, p["validate_certs"], timeout=30, request_timeout=60)
+                try:
+                    content = si.RetrieveContent()
+                    vm = locate({content.about.instanceUuid.lower(): (name, content)}, approved)[2]
+                except Exception:
+                    vc.disconnect(si)
+                    raise
                 recovery.callback(vc.disconnect, si)
-                content = si.RetrieveContent()
-                return locate({content.about.instanceUuid.lower(): (name, content)}, approved)[2]
+                return vm
 
             change = Change(approved, p, lambda: fresh(sessions, p, approved), cancelled, reconnect)
             result = change.run(preview)
@@ -95,8 +98,7 @@ def apply(p, preview, cancelled):
 def main():
     module = AnsibleModule(argument_spec=dict(
         phase=dict(type="str", choices=["check", "preflight", "apply"], required=True),
-        options=dict(type="dict", required=True), request_b64=dict(type="str", default=""),
-        expected_key=dict(type="str", default=""), actor=dict(type="str", default=""),
+        options=dict(type="dict", required=True), expected_key=dict(type="str", default=""),
         aap_user=dict(type="str", default=""), plan=dict(type="dict", default={}), batch=dict(type="dict", default={}),
     ), supports_check_mode=True)
     p = dict(module.params["options"], **module.params)
