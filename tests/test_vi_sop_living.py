@@ -52,8 +52,8 @@ def shape(sop):
     # Count words and numbers, including table cells, but not rules, HTML comments, or Markdown punctuation.
     clean = re.sub(r"<!--.*?-->", " ", sop, flags=re.S)
     count = sum(bool(re.search(r"\w", word)) for word in clean.replace("|", " ").split())
-    if count > 5200:
-        yield "SOP has %d words (maximum 5200)" % count
+    if count > 5300:
+        yield "SOP has %d words (maximum 5300)" % count
     if not re.search(r"^### When things come back into view$", chapter(sop, 6), re.M):
         yield "missing return conditions in chapter 6"
     for word in ("find", "filter", "follow", "acknowledge", "hide", "ignore", "expand", "snapshot", "right-sizing"):

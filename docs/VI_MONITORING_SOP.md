@@ -36,6 +36,7 @@ Open **Operations** > **VI & NetApp**.
 | Task | Chapter |
 |---|---|
 | Check gauges, fleet, events or copies | 2 |
+| Check VM history | 2 |
 | Find, filter or group | 3 |
 | Trace a VM or storage | 4 |
 | Check impact or run a host action | 5 |
@@ -68,6 +69,12 @@ Open **Operations** > **VI & NetApp**.
 2. Check the days left under **Certificate**. Click that line to see the vCenter **Version**, **Services** and **Clusters**.
 3. Scan the counts for **Orphaned VMs**, **Host alarms in vCenter**, **Unmanaged in SolarWinds** and **Planned maintenance**.
 4. Review **Ends soon N** (chapter 3) and **Right-sizing** (chapter 8).
+
+### Check VM history
+
+1. Under **VMware**, read **From history (7 d)**. Click a count or **VMs from history** for the list. **History updates once a night**.
+2. Pick **7 d** or **30 d** and a chip such as **Busy CPU** or **Gaps**. **Days over** counts the days on which any limit was met. Hidden and ignored VMs stay out.
+3. Click a VM. **Overview** shows stored days, the right-sizing result and **Daily numbers**. **Over time** charts CPU, memory, CPU ready and taken-back memory for up to **100 d**, with limits, gaps, restarts and size changes.
 
 ### Check space, speed and recent events on NetApp
 
@@ -401,6 +408,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.207.0 | 2026-12-31 | VM history | 1, 2 |
 | 1.206.0 | 2026-12-31 | None | None |
 | 1.205.3 | 2026-12-31 | None | None |
 | 1.205.2 | 2026-12-31 | Help links to one SOP | 1–14 |

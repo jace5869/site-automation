@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.207.0 — 2026-12-31
+
+- **VM history on VI & NetApp.** The **VMware** tab has a new line, **From history (7 d)**: how many VMs were busy on
+  CPU, waited for CPU, ran high on memory, had memory taken back, sat at a CPU limit or have gaps. Click a count for
+  the list **VMs from history** (7 or 30 days, search, sort, one chip per kind). **Days over** counts the days on
+  which any limit was met. Hidden and ignored VMs stay out.
+- **One VM over time.** Click a VM. **Overview** shows how many days are stored, the stored right-sizing result with a
+  link to the **Right-sizing** tab, and the **Daily numbers**. **Over time** charts CPU, memory, CPU ready and
+  taken-back memory for 7, 30 or 100 days, with the limit lines, gaps, restarts and size changes. A VM that is gone
+  from vCenter still shows its history.
+- **Daily values from the report database.** The page reads the day rows that **VM - collect performance** stores (it
+  runs at 04:00 and 16:00) and shows them as stored; it works out no sizing of its own. History loads when you open
+  the view, change the window or click **Refresh**. A line says **History updates once a night** and names the newest
+  day.
+- **Errors.** `SA-OPS-07`: the history could not be read (login, grants, a database version the portal does not know,
+  or two vCenters with the same ID). With no table yet, the page says that no history is collected. `SA-OPS-08`: a
+  request with a wrong value.
+- **SOP.** The VI monitoring SOP has a new how-to, **Check VM history**; its word limit goes from 5200 to 5300.
+- **Limits.** Daily values only: no hourly view and no drill-down into one day yet. Days imported from Aria Operations
+  are not shown in this view yet. Tested with test data on SQLite and MySQL 8.4, not with a site's own history.
+
+**To set up** — sync the project in AAP, keep **VM - collect performance** on its schedule, then run **Site portal -
+deploy**. The read-only database account needs `SELECT` on `vm_metric_day` and `schema_version`; the standard grant on
+the whole report database covers both.
+
+
 ## 1.206.0 — 2026-12-31
 
 - **Approve only some of a disk clean-up plan.** A waiting approval of **Disk - clean up (approved)** that plans two
