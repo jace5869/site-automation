@@ -28,6 +28,7 @@ import ops_glance  # noqa: E402
 import ops_model  # noqa: E402
 import render_field_148 as rf  # noqa: E402
 import site_portal as sp  # noqa: E402
+import ops_vm_history  # noqa: E402  (after site_portal, which sets the module path)
 
 BROWSER = rf.find_browser()
 OP1 = "OPERATOR1"
@@ -540,6 +541,8 @@ class ViHideBrowserTests(unittest.TestCase):
                     return self._send(200, {"can_edit": False, "enabled": True, "damaged": False, "damaged_why": "", "stopped": {"on": False, "why": ""}, "aap": {"ok": True, "code": ""}, "domains": ["corp.example.mil"], "zone": "Europe/Berlin", "contact": "Team Ops", "sources": []})
                 if path == "/portal/api/ops/rightsize":
                     return self._send(200, {"state": "empty", "message": 'No right-sizing results yet. Run "VM - right-sizing report" with a Report database credential.', "report_job": "VM - right-sizing report", "vms": [], "clusters": [], "counts": {}})
+                if path == "/portal/api/ops/vm-history":    # 1.207.0: the VMware tab reads the history line on load
+                    return self._send(*ops_vm_history.list_history(None, "%s", None, cfg, OP1))
                 if path == "/portal/api/summary":
                     return self._send(200, {"approvals": 0, "running": 0})
                 return self._send(404, {"error": "not found"})
