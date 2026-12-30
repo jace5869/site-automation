@@ -183,6 +183,7 @@ class SyncedLead(unittest.TestCase):
         }[type(json.loads(raw))])
         with patch.object(store_tests.ds, "_is_sqlite_conn", return_value=False), \
                 patch.object(self.store, "_connect", return_value=conn), \
+                patch.object(self.store, "_session_lock_wait"), \
                 patch.object(self.store, "_q", side_effect=lambda sql, _: sql.replace("%s", "?")):
             return self.store.list_demands()["demands"][0]["ea_lead"]
 

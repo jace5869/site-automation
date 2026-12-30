@@ -262,6 +262,7 @@ demands_sn_publish_state_map:
 
 | Code | What to check |
 | --- | --- |
+| SA-DEM-03 | The report database did not answer in time.<br>**ServiceNow - demand sync** can lock demand and attachment rows while saving.<br>Wait for the sync job to finish, then reload Demands. Run **Site portal - deploy** when no demand sync is running. |
 | SA-SNPUB-01 | Verify the publish playbook, Run mode, survey, Variables prompt and portal Execute grant. |
 | SA-SNPUB-02 | Use a queued request from Demands. A claimed ID cannot run again. |
 | SA-SNPUB-03 | Check database credentials and grants. For an interrupted job inspect ServiceNow before submitting anything else. |

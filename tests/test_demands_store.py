@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from http.server import ThreadingHTTPServer
+from unittest.mock import Mock, patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = os.path.join(ROOT, "roles", "site_portal_stack", "files")
@@ -26,6 +27,10 @@ for _p in (FILES, os.path.join(ROOT, "plugins", "filter"), os.path.join(ROOT, "p
 
 import demands_store as ds  # noqa: E402
 import site_portal as sp  # noqa: E402
+
+DB_WAITS = (2013, 2006, 1205, 1213)
+DB_WAIT_MESSAGE = ('SA-DEM-03: the report database did not answer in time - often while '
+                   '"ServiceNow - demand sync" is saving. Reload in a minute.')
 
 
 def make_docx(paragraphs=None, tables=None, raw_xml=None):
@@ -282,6 +287,65 @@ class TestDemandsStoreSQLite(unittest.TestCase):
             os.unlink(self.tmp.name)
         except OSError:
             pass
+
+    def _attachment_migration(self):
+        statements = []
+        conn = sqlite3.connect(self.tmp.name)
+        conn.set_trace_callback(statements.append)
+        self.assertEqual(ds.DemandsStore(lambda: conn).ensure_schema(), (True, ""))
+        return [s for s in statements if s.startswith(("SELECT id FROM demand_attachments",
+                                                     "UPDATE demand_attachments"))]
+
+    def test_lock_no_retired_labels_skips_update(self):
+        num = "DMNDN0000001"
+        self.store.create_demand(dict(number=num, title="SITEA"), "Writer")
+        self.assertEqual(self.store.add_attachment(num, b"data", "one.txt", "Writer")[0], 201)
+        self.assertEqual(self._attachment_migration(), [
+            "SELECT id FROM demand_attachments WHERE label='Email' LIMIT 1"])
+
+    def test_lock_retired_labels_read_before_keyed_updates(self):
+        num = "DMNDN0000001"
+        self.store.create_demand(dict(number=num, title="SITEA"), "Writer")
+        for name in ("one.txt", "two.txt", "three.txt"):
+            self.assertEqual(self.store.add_attachment(num, b"data", name, "Writer")[0], 201)
+        with closing(sqlite3.connect(self.tmp.name)) as conn:
+            conn.execute("UPDATE demand_attachments SET label='Email' WHERE id IN (1,3)")
+            conn.commit()
+            sql = self._attachment_migration()
+            self.assertEqual(sql[0], "SELECT id FROM demand_attachments WHERE label='Email' LIMIT 1")
+            writes = [s for s in sql if s.startswith("UPDATE")]
+            self.assertEqual(len(writes), 2)
+            for stmt, key in zip(writes, (1, 3)):
+                self.assertIn("WHERE id=%d AND label='Email'" % key, stmt)
+            rows = conn.execute("SELECT label, label_rule FROM demand_attachments ORDER BY id").fetchall()
+            self.assertEqual(rows[::2], [("Other", "Email label retired")] * 2)
+            self.assertNotEqual(rows[1][1], "Email label retired")
+
+    def test_lock_mysql_setting_first_on_every_connection(self):
+        connections = [Mock(), Mock()]
+        store = ds.DemandsStore(Mock(side_effect=connections))
+        for db in connections:
+            store._run(lambda conn, cur, sq: cur.execute("SELECT 1"))
+            self.assertEqual([c.args[0] for c in db.cursor.return_value.execute.call_args_list],
+                             ["SET SESSION innodb_lock_wait_timeout = 10", "SELECT 1"])
+
+    def test_lock_schema_retry_delay(self):
+        for number in DB_WAITS + (1142,):
+            with self.subTest(number=number), patch.object(ds.time, "time", return_value=100) as clock:
+                store = ds.DemandsStore(self.store._connect)
+
+                def fail():
+                    if number in DB_WAITS:
+                        clock.return_value += 10  # time spent waiting for the lock
+                    raise RuntimeError(number, "driver")
+
+                with patch.object(store, "_connect", side_effect=fail):
+                    ok, msg = store.ensure_schema()
+                self.assertFalse(ok)
+                clock.return_value += 9 if number in DB_WAITS else 59
+                self.assertEqual(store.schema_error, msg)
+                clock.return_value += 1
+                self.assertEqual(store.schema_error, "")
 
     def test_attachment_text_contract(self):
         num = "DMNDN0000001"
@@ -755,7 +819,7 @@ class TestDemandsStoreSQLite(unittest.TestCase):
 
 
 class TestDemandsHttpAndAccess(unittest.TestCase):
-    def _start_server(self, env_extra, group_map=None):
+    def _make_handler(self, env_extra, group_map=None):
         tmp_dir = tempfile.mkdtemp(prefix="dm-http-")
         db_path = os.path.join(tmp_dir, "demands.sqlite")
         act_file = os.path.join(tmp_dir, "actions.json")
@@ -786,10 +850,85 @@ class TestDemandsHttpAndAccess(unittest.TestCase):
             cfg.ad_groups = FakeAdGroups(group_map)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
         handler = sp.make_handler(cfg, portal, os.path.join(FILES, "static"), demands_db=store)
+        return handler, portal, store, tmp_dir
+
+    def _start_server(self, env_extra, group_map=None):
+        handler, portal, store, tmp_dir = self._make_handler(env_extra, group_map)
         srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
         return srv, portal, store, tmp_dir
+
+    def test_lock_page_and_api_errors(self):
+        import html
+        handler, portal, store, tmp = self._make_handler({"PORTAL_DEMANDS_SN_PUBLISH": "1"})
+        self.addCleanup(shutil.rmtree, tmp)
+        num = "DMNDN0000001"
+        detail = "/" + num
+        self.assertEqual(store.create_demand(dict(number=num, title="SITEA"), "Writer")[0], 201)
+
+        def request(method, path):
+            req = object.__new__(handler)
+            req.path = path
+            req.client_address = ("127.0.0.1", 0)
+            raw = b'{"data_b64":"QQ=="}'
+            req.headers = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": "CN=AdminUser",
+                           "Host": "localhost", "Origin": "https://localhost",
+                           "X-Portal-Token": portal.token("AdminUser"), "Content-Type": "application/json",
+                           "Content-Length": str(len(raw))}
+            req.rfile = io.BytesIO(raw)
+            req._send = lambda code, body, *a, **kw: (code, body)
+            return req.do_POST() if method == "POST" else req.do_GET()
+
+        gets = [("", "list_demands"), ("?act_status=" + num, "act_states"),
+                (detail + "/revisions/1/download", "get_tap_revision_bytes"),
+                (detail + "/attachments/1/download", "get_attachment_bytes"),
+                (detail, "get_demand"), (detail + "/publish", "get_demand"),
+                (detail + "/publish/preview", "get_demand")]
+        posts = [("", "create_demand"), ("/tap", "upload_tap"), (detail, "update_demand")]
+        posts += [(detail + "/" + suffix, name) for suffix, name in (
+            ("read", "mark_read"), ("stage", "move_stage"), ("ea-step", "move_ea_step"),
+            ("tap", "upload_tap"), ("messages", "add_message"), ("messages/1/edit", "edit_message"),
+            ("decisions", "add_decision"), ("attachments", "add_attachment"),
+            ("attachments/1/label", "update_attachment_label"), ("attachments/1/use-as-tap", "promote_attachment_to_tap"),
+            ("act-decide", "decide_review"), ("publish", "get_demand"))]
+        for number in DB_WAITS:
+            for method, routes in (("GET", gets), ("POST", posts)):
+                for suffix, name in routes:
+                    with self.subTest(number=number, method=method, route=suffix), \
+                            patch.object(store, name, side_effect=RuntimeError(number, "driver")):
+                        status, data = request(method, "/api/demands" + suffix)
+                        self.assertNotIn("(%d," % number, str(data))
+                        self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
+            for suffix in ("", "/publish", "/publish/preview"):
+                name = "_publish_history" if suffix == "/publish/preview" else "publish_history"
+                with self.subTest(number=number, history=suffix), \
+                        patch.object(store, name, side_effect=RuntimeError(number, "driver")):
+                    status, data = request("GET", "/api/demands" + detail + suffix)
+                    if suffix:
+                        self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
+                    else:
+                        self.assertEqual((status, data["publish"]["error"]), (200, DB_WAIT_MESSAGE))
+            for suffix, name in (("act-review", "start"), ("act-review/stop", "stop")):
+                with self.subTest(number=number, review=suffix), \
+                        patch.object(portal.reviews, name, side_effect=RuntimeError(number, "driver")):
+                    self.assertEqual(request("POST", "/api/demands" + detail + "/" + suffix),
+                                     (503, {"error": DB_WAIT_MESSAGE}))
+            store._schema_ok = False
+            with patch.object(store, "_connect", side_effect=RuntimeError(number, "driver")):
+                store.ensure_schema()
+            for method, path in (("GET", "/demands"), ("GET", "/api/demands"), ("POST", "/api/demands")):
+                with self.subTest(number=number, method=method, schema=path):
+                    status, data = request(method, path)
+                    self.assertFalse("(%d," % number in str(data))
+                    if path == "/demands":
+                        self.assertEqual(status, 200)
+                        self.assertIn(DB_WAIT_MESSAGE, html.unescape(data))
+                    else:
+                        self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
+            self.assertEqual(store.ensure_schema(), (True, ""))
+        with patch.object(store, "list_demands", side_effect=RuntimeError(1142, "permission 2013")):
+            self.assertEqual(request("GET", "/api/demands"), (503, {"error": "(1142, 'permission 2013')"}))
 
     def _req(self, port, method, path, user, body=None, token=None):
         url = "http://127.0.0.1:%d%s" % (port, path)

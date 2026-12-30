@@ -1133,7 +1133,24 @@ def _is_sqlite_conn(conn):
     return False
 
 
+DB_WAIT_ERROR = ('SA-DEM-03: the report database did not answer in time - often while '
+                 '"ServiceNow - demand sync" is saving. Reload in a minute.')
+
+
+def is_db_wait_error(exc):
+    """Match the MySQL error number only, never digits in a message."""
+    return bool(exc.args) and exc.args[0] in (2013, 2006, 1205, 1213)
+
+
+def request_error(exc, fallback=None):
+    if is_db_wait_error(exc):
+        return DB_WAIT_ERROR
+    return str(exc) if fallback is None else fallback
+
+
 def _explain_db_err(exc):
+    if is_db_wait_error(exc):
+        return DB_WAIT_ERROR
     msg = str(exc or "").strip() or exc.__class__.__name__
     low = msg.lower()
     if "1142" in low or "command denied" in low or "permission" in low:
@@ -1420,10 +1437,16 @@ class DemandsStore(object):
 
     @property
     def schema_error(self):
-        # gate4: after the site grants ALTER, try the migration again (at most once a minute) - no portal restart needed
-        if self._schema_error and time.time() - self._schema_tried >= 60:
+        # Retry transient waits sooner. Grant errors still retry at most once a minute.
+        delay = 10 if self._schema_error == DB_WAIT_ERROR else 60
+        if self._schema_error and time.time() - self._schema_tried >= delay:
             self.ensure_schema()
         return self._schema_error
+
+    @staticmethod
+    def _session_lock_wait(cur):
+        # Let MySQL report 1205 before the portal's 30 s socket timeout.
+        cur.execute("SET SESSION innodb_lock_wait_timeout = 10")
 
     def _run(self, fn):
         conn = self._connect()
@@ -1431,6 +1454,8 @@ class DemandsStore(object):
         try:
             cur = conn.cursor()
             try:
+                if not is_sq:
+                    self._session_lock_wait(cur)
                 res = fn(conn, cur, is_sq)
             except Exception:
                 try:
@@ -1511,6 +1536,8 @@ class DemandsStore(object):
             self._publish_retry = None if self.publish_error else stmt
 
     def _publish_problem(self, exc):
+        if is_db_wait_error(exc):
+            return DB_WAIT_ERROR
         msg = str(exc).lower()
         if (exc.args[:1] in ((1142,), (1044,), (1045,)) or "denied" in msg
                 or "no such table: demand_publish" in msg):
@@ -1635,7 +1662,9 @@ class DemandsStore(object):
                         try:
                             cur.execute(probe_sql)
                             cur.fetchall()
-                        except Exception:
+                        except Exception as exc:
+                            if is_db_wait_error(exc):
+                                raise
                             alter_sql = sq_alter if is_sq else my_alter
                             try:
                                 cur.execute(alter_sql)
@@ -1679,9 +1708,14 @@ class DemandsStore(object):
                             (ea_step_val, ea_done_val, json.dumps(ea_hist_val, ensure_ascii=False), lnum, lstage),
                         )
                     # 1.179.0: the Email label is retired (Business case took its place); its files become Other
-                    cur.execute(
-                        "UPDATE demand_attachments SET label='Other', label_rule='Email label retired' WHERE label='Email'"
-                    )
+                    # A scanning UPDATE waits on unrelated rows held by demand sync. Probe the snapshot first.
+                    cur.execute("SELECT id FROM demand_attachments WHERE label='Email' LIMIT 1")
+                    if cur.fetchone():
+                        cur.execute("SELECT id FROM demand_attachments WHERE label='Email'")
+                        for (aid,) in cur.fetchall():
+                            cur.execute(self._q(
+                                "UPDATE demand_attachments SET label='Other', label_rule='Email label retired' "
+                                "WHERE id=%s AND label='Email'", is_sq), (aid,))
                     conn.commit()
                 self._run(_do)
                 self._schema_ok = True
@@ -1695,6 +1729,8 @@ class DemandsStore(object):
             except Exception as exc:
                 self._schema_error = _explain_db_err(exc)
                 self._schema_ok = False
+                if self._schema_error == DB_WAIT_ERROR:
+                    self._schema_tried = time.time()  # the wait itself may have taken 10 s
                 return False, self._schema_error
 
     def _log_activity(self, cur, is_sq, number, actor, kind, summary, details=None, created_at=None):

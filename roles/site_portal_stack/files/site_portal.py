@@ -10815,8 +10815,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     )
                 if demands is None:
                     return self._send(503, {"error": "Report database is not configured (portal_report_db). Attach the Report database credential and redeploy (docs/PORTAL_DEMANDS.md)."})
-                if getattr(demands, "schema_error", ""):
-                    return self._send(503, {"error": demands.schema_error})
+                schema_error = getattr(demands, "schema_error", "")
+                if schema_error:
+                    return self._send(503, {"error": schema_error})
                 live = re.fullmatch(r"/api/demands/(DMNDN[0-9]{7})/act-review/live", path)
                 if live:
                     if not cfg.act_enabled:
@@ -10844,15 +10845,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
                         return self._send(200, doc, "application/json", cache="no-store")
                     except ValueError as exc:
-                        return self._send(400, {"error": str(exc)[:300]})
+                        return self._send(400, {"error": demands_store.request_error(exc)[:300]})
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": str(exc)[:300]})
+                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
                 m_dm_rev = re.match(r"^/api/demands/(DMNDN[0-9]{7})/revisions/([0-9]{1,6})/download$", path, re.IGNORECASE | re.ASCII)
                 if m_dm_rev:
                     try:
                         res = demands.get_tap_revision_bytes(m_dm_rev.group(1), m_dm_rev.group(2))
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": str(exc)[:300]})
+                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
                     if not res:
                         return self._send(404, {"error": "TAP revision not found."})
                     fname, raw_out = res
@@ -10869,7 +10870,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     try:
                         res = demands.get_attachment_bytes(m_dm_att.group(1), m_dm_att.group(2))
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": str(exc)[:300]})
+                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
                     if not res:
                         return self._send(404, {"error": "Attachment not found."})
                     fname, _ctype, raw_out = res
@@ -10892,9 +10893,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                 pub_history = demands.publish_history(doc["demand"]["number"])
                                 problem = demands.publish_error
                             except RuntimeError as exc:
+                                pub_history, problem = [], demands_store.request_error(exc)
                                 if path.lower().endswith(("/publish", "/publish/preview")):
-                                    return self._send(503, {"error": str(exc)})
-                                pub_history, problem = [], str(exc)
+                                    return self._send(503, {"error": problem})
                             if cfg.demands_sn_publish and not preview["sn_sys_id"] and not problem:
                                 problem = demands_store.PUBLISH_SYNC
                             if problem and path.lower().endswith(("/publish", "/publish/preview")):
@@ -10902,7 +10903,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             doc["publish"] = dict(preview, enabled=cfg.demands_sn_publish and not problem,
                                                   error=problem, history=pub_history)
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": str(exc)[:300]})
+                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
                     if doc is None:
                         return self._send(404, {"error": "Demand not found."})
                     doc["page_title"] = getattr(cfg, "demands_title", "Demands")
@@ -12468,13 +12469,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if m_dm_sub and m_dm_sub.group(2).lower() == "publish" and (
                     not cfg.demands_sn_publish or not portal.can_write_demands(cn)):
                 return self._send(403, {"error": "Publishing requires demands_sn_publish and Demands write access."})
-            if m_dm_any:
+
+            def _demands_post():
                 if not getattr(cfg, "demands", False) or demands_store is None:
                     return self._send(404, {"error": "Demands tracker is off here (portal_demands: false)."})
                 if demands is None:
                     return self._send(503, {"error": "Report database is not configured (portal_report_db)."})
-                if getattr(demands, "schema_error", ""):
-                    return self._send(503, {"error": demands.schema_error})
+                schema_error = getattr(demands, "schema_error", "")
+                if schema_error:
+                    return self._send(503, {"error": schema_error})
                 # One intentional read-group exception: a reader may update only their OWN read marker
                 # (demand_user_reads for their authenticated CN); every other POST route requires demands_write.
                 if m_dm_sub and m_dm_sub.group(2).lower() == "read":
@@ -12494,7 +12497,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     try:
                         raw_file, fname = demands_store.decode_base64_file(body, demands_store.MAX_TAP_BYTES, default_name="tap.docx")
                     except ValueError as exc:
-                        return self._send(400, {"error": str(exc)})
+                        return self._send(400, {"error": demands_store.request_error(exc)})
                     num_arg = m_dm_sub.group(1) if m_dm_sub else body.get("number", "")
                     code, out = demands.upload_tap(raw_file, fname, cn, demand_number=num_arg, note=body.get("note", ""))
                     if code == 201:
@@ -12546,16 +12549,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             return self._send(503, {"error": demands.publish_error})
                         try:
                             doc = demands.get_demand(num, user_cn=cn, can_write=True, act_enabled=False)
-                        except Exception:
-                            return self._send(503, {"error": demands_store.PUBLISH_RETRY})
+                        except Exception as exc:
+                            return self._send(503, {"error": demands_store.request_error(exc, demands_store.PUBLISH_RETRY)})
                         if not doc:
                             return self._send(404, {"error": "Demand not found."})
                         try:
                             request = demands_store.publish_request(doc, portal.publish_preview(doc), body)
                         except demands_store.PublishConflict as exc:
-                            return self._send(409, {"error": str(exc)})
+                            return self._send(409, {"error": demands_store.request_error(exc)})
                         except ValueError as exc:
-                            return self._send(400, {"error": str(exc)})
+                            return self._send(400, {"error": demands_store.request_error(exc)})
                         code, out = portal.launch(cn, self._ip(), "demand_publish", {}, publish=request,
                                                   confirmation=body.get("confirmation"))
                         return self._send(code, out)
@@ -12566,8 +12569,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     if action == "act-review":
                         try:
                             code, run = portal.reviews.start(num.upper(), cn)
-                        except Exception:
-                            return self._send(503, {"error": "Could not start the review."})
+                        except Exception as exc:
+                            return self._send(503, {"error": demands_store.request_error(exc, "Could not start the review.")})
                         if code != 200:
                             return self._send(code, run)
                         return run.stream(self._event_stream())
@@ -12615,7 +12618,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         try:
                             raw_file, fname = demands_store.decode_base64_file(body, demands_store.MAX_ATTACHMENT_BYTES, default_name="artifact.bin")
                         except ValueError as exc:
-                            return self._send(400, {"error": str(exc)})
+                            return self._send(400, {"error": demands_store.request_error(exc)})
                         code, out = demands.add_attachment(
                             num, raw_file, fname, cn,
                             content_type=body.get("content_type", "application/octet-stream"),
@@ -12625,6 +12628,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             portal.log.add({"event": "demand_attachment", "user": cn, "number": num.upper(), "file": fname[:80]})
                         return self._send(code, out)
                 return self._send(404, {"error": "not found"})
+
+            if m_dm_any:
+                try:
+                    return _demands_post()
+                except Exception as exc:
+                    if not demands_store.is_db_wait_error(exc):
+                        raise
+                    return self._send(503, {"error": demands_store.DB_WAIT_ERROR})
             if m_fb:
                 if not wall or not wall_may_feedback(cfg, cn):
                     portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": "may not give wall feedback"})
