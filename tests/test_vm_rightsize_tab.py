@@ -799,6 +799,12 @@ class CatalogScheduleAndPortalRouteTests(unittest.TestCase):
         def get(cn):
             return Admin.http(self, "/api/ops/rightsize", cn, extra={"X-Portal-Proxy-Secret": "test-secret"})
 
+        # A stored result alone cannot authorize a vCenter.
+        self.assertEqual(json.loads(get(viewer)[1])["vms"], [])
+        cfg.wall = True
+        wall = Mock(spec=["collector", "lock"], lock=sp.threading.Lock())
+        wall.collector.view.return_value = {"sources": {"vcenter:sitea-vc01.corp.example.mil": {"vc_uuid": "vc-a"}}}
+        self.handler = sp.make_handler(cfg, portal, static_dir, wall=wall, rightsize_db=lambda: SqliteRightsizeConn(raw))
         status, content, _ = get(viewer)
         self.assertEqual(status, 200)
         body = json.loads(content)

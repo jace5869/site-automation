@@ -11265,14 +11265,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     v_connect, v_mark = _vdb.connect, "%s"
                 else:
                     v_connect, v_mark = None, "%s"
+                exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
+                hide_choices = hide_store.read() if hide_store is not None else None
                 if ep == "list":
                     code, out = ops_vm_history.list_history(
                         v_connect, v_mark, view, cfg, cn,
                         days=params["days"], site=params["site"],
+                        hide_choices=hide_choices, exclude_vms=exclude_vms,
                     )
                 else:
-                    exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
-                    hide_choices = hide_store.read() if hide_store is not None else None
                     code, out = ops_vm_history.vm_detail(
                         v_connect, v_mark, view, cfg, cn, vm_id=params["id"],
                         range_key=params["range"],
@@ -11306,6 +11307,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     live_doc = None
                 exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
                 hide_choices = hide_store.read() if hide_store is not None else None
+                collector = getattr(wall, "collector", None)
+                allowed_vcs = {}
+                if collector is not None and ops_vm_history is not None:
+                    allowed_vcs, _, _ = ops_vm_history.configured_vcenters(collector.view(), cfg)
                 if u.query:
                     if len(u.query) > 1024:
                         return self._send(400, {"error": "Invalid right-sizing VM id."})
@@ -11324,10 +11329,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     if ":" not in vm_id:
                         return self._send(404, {"state": "not_found", "vm": None}, "application/json", cache="no-store")
                     rs_vc_uuid, rs_vm_key = vm_id.split(":", 1)
-                    if not rs_vc_uuid or not rs_vm_key:
+                    vc = allowed_vcs.get(rs_vc_uuid.casefold())
+                    if not vc or not rs_vm_key:
                         return self._send(404, {"state": "not_found", "vm": None}, "application/json", cache="no-store")
                     item = rs_reader.read_vm(
-                        rs_vc_uuid, rs_vm_key,
+                        vc["vc_uuid"], rs_vm_key,
                         hide_choices=hide_choices,
                         live_doc=live_doc,
                         exclude_vms=exclude_vms,
@@ -11336,6 +11342,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(404, {"state": "not_found", "vm": None}, "application/json", cache="no-store")
                     return self._send(200, {"state": "ok", "vm": item}, "application/json", cache="no-store")
                 doc = rs_reader.read(
+                    allowed_vcs=tuple(vc["vc_uuid"] for vc in allowed_vcs.values()),
                     hide_choices=hide_choices,
                     live_doc=live_doc,
                     exclude_vms=exclude_vms,

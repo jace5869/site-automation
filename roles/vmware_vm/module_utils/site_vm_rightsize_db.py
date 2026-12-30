@@ -477,22 +477,24 @@ def write_results(conn, vms, vcenters, run_at, opts=None, vc_uuids=None, run_id=
             pass
 
 
-def read_results(conn):
-    """Count all results before limiting the rows sent to the portal."""
+def read_results(conn, allowed_vcs=None):
+    """Count in-scope results before limiting the rows sent to the portal."""
     cur = conn.cursor()
     cur.execute("SET SESSION MAX_EXECUTION_TIME=3000")
     present, _ = schema(conn, create=False)
-    if not present:
-        return {"present": False, "rows": [], "run_at": None, "total": 0}
+    args = tuple(allowed_vcs or ())
+    if not present or (allowed_vcs is not None and not args):
+        return {"present": present, "rows": [], "run_at": None, "total": 0}
     columns = [c for c in COLUMNS if c != "detail_json"]
     # Only the fields used by the row and its inline expansion cross the wire.
     fields = ("rules", "lane_reason", "why", "notes", "doubts")
     projection = ["r." + c for c in columns] + ["JSON_EXTRACT(r.detail_json,'$.%s')" % f for f in fields]
+    scope = " WHERE vc_uuid IN (" + ",".join(["%s"] * len(args)) + ")" if args else ""
     cur.execute(
         "SELECT " + ",".join(projection) + ",p.total FROM ("
         "SELECT vc_uuid,vm_key,"
-        "COUNT(*) OVER () AS total FROM " + TABLE + " ORDER BY vc_uuid,name,vm_key LIMIT %s"
-        ") p JOIN " + TABLE + " r USING (vc_uuid,vm_key) ORDER BY r.vc_uuid,r.name,r.vm_key", (ROW_LIMIT,))
+        "COUNT(*) OVER () AS total FROM " + TABLE + scope + " ORDER BY vc_uuid,name,vm_key LIMIT %s"
+        ") p JOIN " + TABLE + " r USING (vc_uuid,vm_key) ORDER BY r.vc_uuid,r.name,r.vm_key", args + (ROW_LIMIT,))
     out = []
     newest = None
     total = 0
@@ -514,18 +516,20 @@ def read_vm(conn, vc_uuid, vm_uuid):
         return {"present": False, "row": None}
     cur = conn.cursor()
     cur.execute("SET SESSION MAX_EXECUTION_TIME=3000")
-    present, _ = schema(conn, create=False)
-    if not present:
-        return {"present": False, "row": None}
     columns = [c for c in COLUMNS if c != "detail_json"]
     fields = ("rules", "lane_reason", "why", "notes", "doubts")
     projection = ["r." + c for c in columns] + ["JSON_EXTRACT(r.detail_json,'$.%s')" % f for f in fields]
-    cur.execute(
-        "SELECT " + ",".join(projection) + " FROM " + TABLE + " r "
-        "WHERE r.vc_uuid=%s AND (r.vm_key=%s OR r.vm_uuid=%s) "
-        "ORDER BY r.run_at DESC LIMIT 1",
-        (str(vc_uuid), str(vm_uuid), str(vm_uuid)),
-    )
+    try:
+        cur.execute(
+            "SELECT " + ",".join(projection) + " FROM " + TABLE + " r "
+            "WHERE r.vc_uuid=%s AND (r.vm_key=%s OR r.vm_uuid=%s) "
+            "ORDER BY r.run_at DESC LIMIT 1",
+            (str(vc_uuid), str(vm_uuid), str(vm_uuid)),
+        )
+    except Exception as exc:
+        if (exc.args and exc.args[0] == 1146) or "no such table" in str(exc).lower():
+            return {"present": False, "row": None}
+        raise
     raw = cur.fetchone()
     if raw is None:
         return {"present": True, "row": None}

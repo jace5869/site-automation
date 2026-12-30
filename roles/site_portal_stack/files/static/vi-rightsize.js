@@ -579,7 +579,7 @@
       tip.style.top = Math.max(0, Math.min(H - th, d.y - 36)) + "px";
     }
     function openDot(o) {
-      revealVm(o.id);
+      hooks.route("vm", o.id);
     }
     dots.forEach(function (d) {
       d.node.addEventListener("focus", function () { showTip(d); });
@@ -1193,14 +1193,14 @@
 
   function fetchOneVm(id) {
     if (!ST.src || !id) return;
-    var seq = ++vmFetchSeq;
+    var seq = vmFetchSeq;
     var url = ST.src + "?id=" + encodeURIComponent(id);
     fetch(url, {credentials: "same-origin", cache: "no-store"})
       .then(function (r) {
         return readJson(r).then(function (d) { return {ok: r.ok, d: d}; });
       })
       .then(isolated(function (res) {
-        if (seq !== vmFetchSeq || !res.ok || !res.d || !res.d.vm) return;
+        if (seq !== vmFetchSeq || ST.pendingVm !== id || !res.ok || !res.d || !res.d.vm || res.d.vm.id !== id) return;
         var row = res.d.vm;
         if (!ST.data || ST.data.state !== "ok") return;
         if (!Array.isArray(ST.data.vms)) ST.data.vms = [];
@@ -1218,6 +1218,7 @@
       if (!noFetch && ST.data && ST.data.state === "ok") fetchOneVm(id);
       return false;
     }
+    ST.pendingVm = "";
     if (!inSite(o)) {
       ST.site = "ALL";
       if (ST.api && ST.api.setSite) ST.api.setSite("ALL");
@@ -1275,6 +1276,7 @@
       })
       .then(isolated(function (d) {
         ST.data = d;
+        var firstLoad = !ST.loaded;
         ST.loaded = true;
         ST.loading = false;
         // Prune ticks for VMs no longer present.
@@ -1283,11 +1285,7 @@
         Object.keys(ST.ticks).forEach(function (k) { if (!valid[k]) delete ST.ticks[k]; });
         notifyTab();
         if (!busy()) redraw();
-        if (ST.pendingVm) {
-          var pid = ST.pendingVm;
-          ST.pendingVm = "";
-          revealVm(pid);
-        }
+        if (firstLoad && ST.pendingVm) revealVm(ST.pendingVm);
       }), isolated(function () {
         ST.loading = false;
         ST.err = "Could not read right-sizing results.";
@@ -1334,9 +1332,10 @@
       fetchData(true);
     },
     route: function (kind, id) {
-      if (kind !== "vm" || !id) return;
+      vmFetchSeq++;
+      ST.pendingVm = kind === "vm" && id ? id : "";
+      if (!ST.pendingVm) return;
       if (!ST.loaded) {
-        ST.pendingVm = id;
         if (!ST.loading) fetchData(false);
         return;
       }

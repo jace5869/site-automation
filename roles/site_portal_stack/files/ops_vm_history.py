@@ -29,6 +29,8 @@ import re
 import time
 from urllib.parse import parse_qs, quote
 
+import ops_rightsize
+
 try:
     import ops_model
 except ImportError:
@@ -75,10 +77,6 @@ def _short(name):
     if not s:
         return ""
     return s if s.replace(".", "").isdigit() else s.split(".", 1)[0]
-
-
-def _r(x, n=1):
-    return None if x is None else round(float(x), n)
 
 
 def _redact(text):
@@ -349,25 +347,25 @@ def _format_daily_row(row):
 
     def _cpu_val(pct_raw, mhz_raw):
         if mhz_raw is not None and mhz_raw >= 0 and day_cpus > 0 and day_mhz > 0:
-            return _r(float(mhz_raw) * 100.0 / float(day_cpus * day_mhz))
+            return float(mhz_raw) * 100.0 / (day_cpus * day_mhz)
         if pct_raw is None or pct_raw < 0:
             return None
-        return _r(float(pct_raw) / 100.0)
+        return float(pct_raw) / 100.0
 
     def _mem_val(mem_raw):
         if mem_raw is None or mem_raw < 0:
             return None
-        return _r(float(mem_raw) / 100.0)
+        return float(mem_raw) / 100.0
 
     def _ready_val(raw):
         if raw is None or raw < 0 or day_cpus <= 0 or step <= 0:
             return None
-        return _r(float(raw) / float(step * 10.0 * day_cpus), 2)
+        return float(raw) / (step * 10.0 * day_cpus)
 
     def _mb_val(raw_kb):
         if raw_kb is None or raw_kb < 0:
             return None
-        return _r(float(raw_kb) / 1024.0)
+        return float(raw_kb) / 1024.0
 
     return {
         "utc_day": str(row.get("utc_day") or ""),
@@ -440,10 +438,9 @@ def _site_of(vc_name, cfg):
     return m.group(1).upper() if m else ""
 
 
-def _live_inventory(view, cfg):
-    """Extract configured vCenters and live VMs; isolate duplicate instance UUIDs."""
+def configured_vcenters(view, cfg):
+    """Separate unique and ambiguous instance UUIDs before resolving any VM."""
     sources = (view or {}).get("sources") or {}
-    all_vcs = []
     vcs_by_uuid_all = collections.defaultdict(list)
     raw_by_vc_key = []
 
@@ -467,7 +464,6 @@ def _live_inventory(view, cfg):
             "vc_uuid": vc_uuid,
             "state": str(src.get("state") or "never"),
         }
-        all_vcs.append(vc_info)
         if vc_uuid:
             vcs_by_uuid_all[vc_uuid.casefold()].append(vc_info)
         raw_by_vc_key.append((vc_info, snap))
@@ -475,6 +471,11 @@ def _live_inventory(view, cfg):
     dup_vc_uuids = {u: vcs for u, vcs in vcs_by_uuid_all.items() if len(vcs) > 1}
     vcs_by_uuid = {u: vcs[0] for u, vcs in vcs_by_uuid_all.items() if len(vcs) == 1}
 
+    return vcs_by_uuid, dup_vc_uuids, raw_by_vc_key
+
+
+def _live_inventory(view, cfg):
+    vcs_by_uuid, dup_vc_uuids, raw_by_vc_key = configured_vcenters(view, cfg)
     vms = []
     dup_vms = []
     vm_by_key = {}
@@ -556,7 +557,7 @@ def _live_inventory(view, cfg):
                     vm_by_uuid[(vc_uuid.casefold(), unique_uuid.casefold())] = rec
 
     return {
-        "all_vcs": all_vcs,
+        "all_vcs": [vc for vc, _ in raw_by_vc_key],
         "vcs_by_uuid": vcs_by_uuid,
         "dup_vc_uuids": dup_vc_uuids,
         "vms": vms,
@@ -568,10 +569,11 @@ def _live_inventory(view, cfg):
     }
 
 
-def _detect_vc_gaps(cur, mark, vc_uuid, start_day, completed_end_day, vc_info):
+def _detect_vc_gaps(cur, mark, vc_uuid, start_day, completed_end_day, vc_info, excluded):
     """Detect completed UTC days with missing/low samples or backfill-only rows for ONE vCenter."""
     if not start_day or not completed_end_day or completed_end_day < start_day:
         return []
+    omit = "AND vm_uuid NOT IN (" + ",".join(["%s"] * len(excluded)) + ") " if excluded else ""
     rows = _q(
         cur, mark,
         "SELECT utc_day, "
@@ -579,9 +581,9 @@ def _detect_vc_gaps(cur, mark, vc_uuid, start_day, completed_end_day, vc_info):
         "SUM(CASE WHEN step_seconds = 300 AND COALESCE(cpu_n, 0) < 259 THEN 1 ELSE 0 END), "
         "SUM(CASE WHEN step_seconds > 300 THEN 1 ELSE 0 END) "
         "FROM vm_metric_day WHERE vc_uuid = %s AND step_seconds IN (300, 1800, 7200) "
-        "AND utc_day BETWEEN %s AND %s "
+        "AND utc_day BETWEEN %s AND %s " + omit +
         "GROUP BY utc_day ORDER BY utc_day",
-        (vc_uuid, start_day, completed_end_day),
+        (vc_uuid, start_day, completed_end_day) + tuple(excluded),
     )
     site = (vc_info or {}).get("site") or ""
     label = (vc_info or {}).get("short") or str(vc_uuid)
@@ -668,7 +670,8 @@ def _empty_list(configured, reason, cfg, days=7, site="ALL", extra=None):
     return 200, out
 
 
-def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
+def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None,
+                 hide_choices=None, exclude_vms=None):
     """GET /api/ops/vm-history — daily table only, FIXED statement count regardless of VM count."""
     if not _access_allowed(cfg, cn):
         return 403, {"error": "Access denied."}
@@ -699,11 +702,23 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
     today_utc = dt.datetime.fromtimestamp(now_s, dt.timezone.utc).date()
     win_to = today_utc
     win_from = win_to - dt.timedelta(days=days_n - 1)
+    tz, _ = _tz_info(cfg)
+    today = dt.datetime.fromtimestamp(now_s, tz).date().isoformat()
+
+    def visible(rec, name):
+        for candidate in {name, rec.get("name") or name}:
+            if ops_rightsize._matches_exclude(candidate, exclude_vms):
+                return False
+            mode, _ = ops_rightsize._resolve_hide(dict(rec, name=candidate), rec.get("key"), hide_choices, today)
+            if mode in ("hide", "ignore"):
+                return False
+        return True
+
     if not allowed_vcs:
         selected_vc_ids = {vc["id"] for vc in selected_vcs}
         items = []
         for live in inv["vms"]:
-            if live["vc_id"] not in selected_vc_ids:
+            if live["vc_id"] not in selected_vc_ids or not visible(live, live["name"]):
                 continue
             cov = _coverage(0, win_from, win_to)
             hstate = "off" if live["powered_off"] else "none"
@@ -725,8 +740,8 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
         )
 
     limits = _limits_of(cfg)
-    mem_hi_raw = int(round(limits["mem"] * 100.0))
-    taken_hi_kb = int(round(limits["taken_mb"] * 1024.0))
+    mem_hi = limits["mem"]
+    taken_hi = limits["taken_mb"]
     cpu_hi = float(limits["cpu"])
     ready_hi = float(limits["ready"])
     yesterday = today_utc - dt.timedelta(days=1)
@@ -745,7 +760,6 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
         max_day = None
         all_items = []
         all_gaps = []
-        tz, _ = _tz_info(cfg)
 
         for vc_uuid in allowed_vcs:
             vc_info = inv["vcs_by_uuid"].get(vc_uuid.casefold()) or {}
@@ -777,12 +791,13 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
                 "  FROM vm_metric_day "
                 "  WHERE vc_uuid = %s AND utc_day BETWEEN %s AND %s AND step_seconds IN (300, 1800, 7200) "
                 "), flagged AS ("
-                "  SELECT vm_uuid, utc_day, step_seconds, name, last_sample, cpu_n, maxlimited_n, swapped_n, "
+                "  SELECT vm_uuid, utc_day, step_seconds, last_sample, cpu_n, maxlimited_n, swapped_n, "
+                "         FIRST_VALUE(name) OVER (PARTITION BY vm_uuid ORDER BY utc_day DESC) AS latest_name, "
                 "         CASE WHEN norm_cpu_p95 >= %s THEN 1 ELSE 0 END AS over_cpu, "
-                "         CASE WHEN mem_p95 IS NOT NULL AND mem_p95 >= %s THEN 1 ELSE 0 END AS over_mem, "
+                "         CASE WHEN mem_p95 IS NOT NULL AND mem_p95 / 100e0 >= %s THEN 1 ELSE 0 END AS over_mem, "
                 "         CASE WHEN ready_p95 IS NOT NULL AND ready_p95 >= 0 AND cpus > 0 AND step_seconds > 0 "
-                "                   AND (ready_p95 * 1e0) >= %s * step_seconds * 10e0 * cpus THEN 1 ELSE 0 END AS over_ready, "
-                "         CASE WHEN COALESCE(balloon_max, 0) >= %s OR COALESCE(swapped_max, 0) >= %s "
+                "                   AND ready_p95 / (step_seconds * 10e0 * cpus) >= %s THEN 1 ELSE 0 END AS over_ready, "
+                "         CASE WHEN balloon_max / 1024e0 >= %s OR swapped_max / 1024e0 >= %s "
                 "                   OR (mem_limit_mb IS NOT NULL AND mem_limit_mb >= 0 AND memory_mb > 0 AND mem_limit_mb < memory_mb) "
                 "              THEN 1 ELSE 0 END AS over_balloon, "
                 "         CASE WHEN (maxlimited_max IS NOT NULL AND maxlimited_max >= 0 AND cpus > 0 AND step_seconds > 0 "
@@ -806,12 +821,12 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
                 "       MIN(CASE WHEN utc_day < %s THEN utc_day ELSE NULL END), "
                 "       SUM(CASE WHEN utc_day < %s AND COALESCE(cpu_n, 0) < (CASE step_seconds WHEN 300 THEN 259 WHEN 1800 THEN 43 ELSE 11 END) THEN 1 ELSE 0 END), "
                 "       SUM(CASE WHEN COALESCE(maxlimited_n, 0) > 0 OR COALESCE(swapped_n, 0) > 0 THEN 1 ELSE 0 END), "
-                "       MAX(name) "
+                "       MAX(latest_name) "
                 "FROM flagged "
                 "GROUP BY vm_uuid",
                 (
                     vc_uuid, win_from, win_to,
-                    cpu_hi, mem_hi_raw, ready_hi, taken_hi_kb, taken_hi_kb,
+                    cpu_hi, mem_hi, ready_hi, taken_hi, taken_hi,
                     today_utc, today_utc, today_utc,
                     yesterday, yesterday, yesterday,
                 ),
@@ -820,7 +835,19 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
             vc_newest = None
             vc_last_s = 0
             vc_opt_cnt = 0
+            seen_uids = set()
+            excluded = []
+            visible_rows = []
             for r in agg_rows:
+                vm_u = str(r[0] or "").strip()
+                lk = vm_u.casefold()
+                seen_uids.add(lk)
+                live = live_by_uid.get(lk)
+                name = str(r[18] or (live["name"] if live else vm_u))
+                if not visible(live or {"vc_uuid": vc_uuid, "vm_uuid": vm_u}, name):
+                    excluded.append(vm_u)
+                    continue
+                visible_rows.append((r, vm_u, live, name))
                 rmax = _as_date(r[3])
                 if rmax and (vc_newest is None or rmax > vc_newest):
                     vc_newest = rmax
@@ -836,12 +863,7 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
             if vc_newest and (max_day is None or vc_newest > max_day):
                 max_day = vc_newest
 
-            seen_uids = set()
-            for r in agg_rows:
-                vm_u = str(r[0] or "").strip()
-                lk = vm_u.casefold()
-                seen_uids.add(lk)
-                live = live_by_uid.get(lk)
+            for r, vm_u, live, name in visible_rows:
                 d_cnt = int(r[1] or 0)
                 d_min = _as_date(r[2])
                 ov_cpu = int(r[5] or 0)
@@ -864,21 +886,12 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
                     missing_interior = max(0, expected_completed - min(completed_cnt, expected_completed))
                 ov_gap = partial_completed + missing_interior
                 cov = _coverage(d_cnt, win_from, win_to)
-                if live and live["powered_off"]:
-                    hstate = "off"
-                    hlabel = "Powered off"
-                    ov_gap = 0
-                elif ov_gap:
-                    hstate = "ok"
-                    hlabel = "%d gap%s" % (ov_gap, "" if ov_gap == 1 else "s")
-                else:
-                    hstate = "ok"
-                    hlabel = cov["text"]
+                hlabel = ("%d gap%s" % (ov_gap, "" if ov_gap == 1 else "s")) if ov_gap else cov["text"]
                 all_items.append({
                     "id": live["key"] if live else ("%s:%s" % (vc_uuid, vm_u)),
                     "vm_uuid": vm_u,
                     "vc_uuid": vc_uuid,
-                    "name": live["name"] if live else str(r[18] or vm_u),
+                    "name": name,
                     "site": (live["site"] if live else "") or vc_site,
                     "vc_short": live["vc_short"] if live else (vc_info.get("short") or _short(vc_uuid)),
                     "host": live["host_short"] if live else "",
@@ -896,13 +909,13 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
                     "days_expected": cov["days_expected"],
                     "coverage_text": cov["text"],
                     "since": str(d_min) if d_min else "",
-                    "hist_state": hstate,
+                    "hist_state": "ok",
                     "hist_label": hlabel,
                 })
 
             for live in live_vms:
                 uid = (live.get("vm_uuid") or "").casefold()
-                if uid and uid in seen_uids:
+                if (uid and uid in seen_uids) or not visible(live, live["name"]):
                     continue
                 if uid:
                     seen_uids.add(uid)
@@ -928,7 +941,7 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None):
                 })
 
             # Query 2 (fixed, zero blobs, bounded to vCenter + day range).
-            vc_gaps = _detect_vc_gaps(cur, mark, vc_uuid, win_from, completed_end_day, vc_info)
+            vc_gaps = _detect_vc_gaps(cur, mark, vc_uuid, win_from, completed_end_day, vc_info, excluded)
             all_gaps.extend(vc_gaps)
 
             if vc_newest:
@@ -1265,7 +1278,7 @@ def vm_detail(connect, mark, view, cfg, cn, vm_id, range_key="30d", now=None,
             }
 
         latest_row = all_daily[-1]
-        if not live and latest_row.get("name"):
+        if latest_row.get("name"):
             base_vm["name"] = str(latest_row["name"])
 
         first_vm_day = _as_date(all_daily[0]["utc_day"])
@@ -1300,8 +1313,6 @@ def vm_detail(connect, mark, view, cfg, cn, vm_id, range_key="30d", now=None,
             "missing": {"swapped": ("Not collected: %s keeps statistics level 1" % base_vm["vc_short"]) if stats_level < 2 else ""},
         }
 
-        hstate = "off" if base_vm["powered_off"] else "ok"
-        htext = "Powered off now - history up to when it was on" if base_vm["powered_off"] else cov["text"]
         daily_out = []
         for s in formatted_daily:
             d = _as_date(s["utc_day"])
@@ -1317,7 +1328,7 @@ def vm_detail(connect, mark, view, cfg, cn, vm_id, range_key="30d", now=None,
         win_events = [e for e in events if series["from"] <= e["t"] <= series["to"] + 86400 * 1000]
         return 200, {
             "ok": True, "configured": True, "empty_reason": "",
-            "vm": dict(base_vm, hist_state=hstate, hist_text=htext, hist_days=cov["days_present"],
+            "vm": dict(base_vm, hist_state="ok", hist_text=cov["text"], hist_days=cov["days_present"],
                        stats_level=stats_level),
             "range": range_key,
             "coverage": cov,

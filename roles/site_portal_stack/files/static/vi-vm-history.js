@@ -156,9 +156,15 @@
       if (metric === "swapped") return "Taken back \u00b7 Swapped";
       return MEASURE_META[metric] ? MEASURE_META[metric].full : metric;
     }
+    function nearLimit(v, lim) {
+      var text = v.toFixed(1);
+      return v < lim && Number(text) >= lim ? "<" + text : text;
+    }
     function valText(metric, v) {
       if (v === null || v === undefined || isNaN(v)) return "\u2014";
       var u = isTakenMetric(metric) ? "MB" : "%";
+      var lim = limitOf(activePlot, metric);
+      if (Math.abs(v - lim) <= 1) return nearLimit(v, lim) + " " + u;
       return u === "%" ? r1(v) + " %" : F.num(v, u);
     }
     function setMeasure(m) {
@@ -436,9 +442,9 @@
       }
       var v = rs.verdict;
       var sev = v === "Too small" ? "crit" : (v === "Limited" ? "warn" : (v === "Too big" ? "info" : (v === "About right" ? "ok" : "notread")));
-      var suggest = "";
-      if (rs.cpu && rs.cpu.change) suggest = rs.cpu.now + " \u2192 " + rs.cpu.sug + " vCPU";
-      else if (rs.mem && rs.mem.change) suggest = rs.mem.now + " \u2192 " + rs.mem.sug + " GB";
+      var suggest = [];
+      if (rs.cpu && rs.cpu.change) suggest.push(rs.cpu.now + " \u2192 " + rs.cpu.sug + " vCPU");
+      if (rs.mem && rs.mem.change) suggest.push(rs.mem.now + " \u2192 " + rs.mem.sug + " GB");
       var href = safeHref(rs.href);
       return el("div", "vmh-sizing", [
         el("div", "vmh-srow", [
@@ -447,7 +453,7 @@
           rs.stale ? api.sevChip("warn", "Stale", {cls: "xs"}) : null
         ]),
         rs.reason ? el("div", "vmh-swhy", rs.reason) : null,
-        suggest ? el("b", "vmh-sadv", "Stored suggestion: " + suggest) : null,
+        suggest.length ? el("b", "vmh-sadv", "Stored suggestion: " + suggest.join(" \u00b7 ")) : null,
         rs.run_text ? el("span", "vmh-muted", "Report run: " + rs.run_text) : null,
         href ? el("a", "gl-btn sm ghost vmh-report", "Open in Right-sizing tab \u203a", {href: href}) : null
       ]);
@@ -491,6 +497,7 @@
       var shown = state.daysExpanded ? days : days.slice(0, 14);
       function numStr(n) {
         if (n === null || n === undefined) return "\u2014";
+        if (Math.abs(n - lim) <= 1) return nearLimit(n, lim);
         return unit === "%" ? String(r1(n)) : String(Math.round(n));
       }
       var rows = shown.map(function (d) {
@@ -545,9 +552,9 @@
       var hb = honestBox(doc, errMsg);
       if (hb) { out.appendChild(hb); return out; }
 
-      var none = !vmObj || vmObj.hist_state === "none" || vmObj.hist_state === "off" || doc.empty_reason === "no_history";
+      var none = !(doc.daily || []).length;
       var jumpCard = el("div", "vmh-jump-card", [
-        el("b", null, none ? ((vmObj && vmObj.hist_state === "off") ? "Powered off in this range" : "No history in this range") : "Stored history \u00b7 " + rangeLabel(state.range)),
+        el("b", null, none ? ((vmObj && vmObj.hist_state === "off") ? "Powered off now" : "No history in this range") : "Stored history \u00b7 " + rangeLabel(state.range)),
         el("span", "vmh-muted", covTxt || (vmObj && vmObj.hist_text) || ""),
         none ? null : el("div", "vmh-jump-grid", MEASURES.map(function (m) {
           var meta = MEASURE_META[m];
@@ -560,14 +567,9 @@
       out.appendChild(el("div", "vmh-ov-grid", [jumpCard, rightsizeCard(doc.sizing)]));
 
       if (!none) {
-        var dailyCount = (doc.daily || []).length;
-        if (dailyCount > 0) {
-          var dailyWrap = renderDailyTable(doc);
-          var fold = api.foldBtn("vmh:daily:" + state.id, "Daily numbers (" + dailyCount + ")", dailyWrap, {open: false});
-          out.appendChild(el("div", "vmh-fold-sec", [fold, dailyWrap]));
-        } else {
-          out.appendChild(el("div", "vmh-muted", "No daily numbers in this window."));
-        }
+        var dailyWrap = renderDailyTable(doc);
+        var fold = api.foldBtn("vmh:daily:" + state.id, "Daily numbers (" + doc.daily.length + ")", dailyWrap, {open: false});
+        out.appendChild(el("div", "vmh-fold-sec", [fold, dailyWrap]));
       }
       return out;
     }
@@ -589,18 +591,11 @@
     function maxOfPts(pts, metric, lim, extraPts) {
       if (metric === "cpu" || metric === "mem") return 100;
       var hi = lim * 1.25;
+      if (extraPts) pts = pts.concat(extraPts);
       for (var i = 0; i < (pts || []).length; i++) {
         var p = pts[i];
         var v = isTakenMetric(metric) ? (p && p[2]) : ((p && p[2] !== null && p[2] !== undefined) ? p[2] : (p && p[1]));
         if (v !== null && v !== undefined && v > hi) hi = v;
-      }
-      if (extraPts) {
-        for (var j = 0; j < (pts || []).length; j++) {
-          var bp = pts[j], sp = extraPts[j];
-          var bv = bp && bp[2] !== null && bp[2] !== undefined ? bp[2] : 0;
-          var sv = sp && sp[2] !== null && sp[2] !== undefined ? sp[2] : 0;
-          if (bv + sv > hi) hi = bv + sv;
-        }
       }
       return CH.niceMax(hi, metric === "ready" ? 10 : 150);
     }
@@ -771,20 +766,19 @@
       kids.push(svgNode("text", {x: L - 6, y: (ly + 3).toFixed(1), "text-anchor": "end", "class": "vmh-strip-ax"}, null, String(lim)));
 
       if (isTaken) {
-        var bw = Math.max(1.2, Math.min(5, PW / Math.max(pts.length, 1) * 0.78));
+        var bw = Math.min(5, PW / Math.max(pts.length, 1) * 0.38);
         for (var i = 0; i < pts.length; i++) {
           var bt = pts[i][0];
           var bv = pts[i][2];
           var sv = (!swpMiss && swpPts && swpPts[i]) ? swpPts[i][2] : 0;
-          var bx = xOf(bt) - bw / 2;
+          var bx = xOf(bt);
           if (bv && bv > 0) {
             var bh = Math.max(1, Math.min(bv, max) / max * SH);
-            kids.push(svgNode("rect", {x: bx.toFixed(1), y: (B - bh).toFixed(1), width: bw.toFixed(1), height: bh.toFixed(1), "class": "vmh-f-balloon vmh-bar-a"}));
+            kids.push(svgNode("rect", {x: (bx - bw).toFixed(1), y: (B - bh).toFixed(1), width: bw.toFixed(1), height: bh.toFixed(1), "class": "vmh-f-balloon vmh-bar-a"}));
           }
           if (sv && sv > 0) {
-            var baseH = bv && bv > 0 ? Math.min(bv, max) / max * SH : 0;
-            var sh = Math.max(1, Math.min(sv, max - (bv || 0)) / max * SH);
-            kids.push(svgNode("rect", {x: bx.toFixed(1), y: (B - baseH - sh).toFixed(1), width: bw.toFixed(1), height: sh.toFixed(1), "class": "vmh-f-swapped vmh-bar-b"}));
+            var sh = Math.max(1, Math.min(sv, max) / max * SH);
+            kids.push(svgNode("rect", {x: bx.toFixed(1), y: (B - sh).toFixed(1), width: bw.toFixed(1), height: sh.toFixed(1), "class": "vmh-f-swapped vmh-bar-b"}));
           }
         }
       } else {
@@ -831,47 +825,41 @@
       });
     }
 
-    function buildConfigLane(doc, vmObj, geom) {
+    function buildConfigLane(doc, geom) {
       var s = doc.series || {};
       var span = Math.max(1, s.to - s.from);
       var W = geom.W, L = geom.L, R = geom.R, endX = W - R, PW = endX - L;
       var xOf = function (t) { return L + clamp((t - s.from) / span, 0, 1) * PW; };
       var T_CPU = 6, H_CPU = 22, T_MEM = 34, H_MEM = 22, H_TOT = 74;
-      var resizeEv = (doc.events || []).filter(function (e) { return e.kind === "resize"; })[0];
-      var mR = resizeEv ? /(\d+)\s*(?:\u2192|->)\s*(\d+)\s*vCPU.*?(\d+)\s*(?:\u2192|->)\s*(\d+)\s*GB/.exec(resizeEv.text || "") : null;
-      var oldC = mR ? Number(mR[1]) : (vmObj.cpus || 2);
-      var oldM = mR ? Number(mR[3]) : (vmObj.mem_gb || 4);
-      var newC = mR ? Number(mR[2]) : (vmObj.cpus || 2);
-      var newM = mR ? Number(mR[4]) : (vmObj.mem_gb || 4);
-      var rAt = resizeEv ? resizeEv.t : -1;
-      var maxC = Math.max(oldC, newC, 2) * 1.25;
-      var maxM = Math.max(oldM, newM, 4) * 1.25;
-      var yCpu = function (v) { return T_CPU + H_CPU - (v / maxC) * (H_CPU - 5); };
-      var yMem = function (v) { return T_MEM + H_MEM - (v / maxM) * (H_MEM - 5); };
-
       var kids = [
         svgNode("rect", {x: L, y: T_CPU, width: PW, height: H_CPU, "class": "vmh-cfg-box"}),
         svgNode("rect", {x: L, y: T_MEM, width: PW, height: H_MEM, "class": "vmh-cfg-box"}),
         svgNode("text", {x: L - 6, y: T_CPU + 15, "text-anchor": "end", "class": "vmh-strip-ax"}, null, "vCPU"),
         svgNode("text", {x: L - 6, y: T_MEM + 15, "text-anchor": "end", "class": "vmh-strip-ax"}, null, "GB")
       ];
-      if (rAt > s.from && rAt < s.to) {
-        var rx = xOf(rAt);
-        kids.push(svgNode("path", {d: "M" + L + "," + yCpu(oldC).toFixed(1) + "H" + rx.toFixed(1) + "V" + yCpu(newC).toFixed(1) + "H" + endX, fill: "none", "class": "vmh-s-cpu vmh-line"}));
-        kids.push(svgNode("path", {d: "M" + L + "," + yMem(oldM).toFixed(1) + "H" + rx.toFixed(1) + "V" + yMem(newM).toFixed(1) + "H" + endX, fill: "none", "class": "vmh-s-mem vmh-line"}));
-        kids.push(svgNode("line", {x1: rx.toFixed(1), y1: T_CPU, x2: rx.toFixed(1), y2: T_MEM + H_MEM, "class": "vmh-evline"}));
-        var align = rx > L + PW * 0.65 ? "end" : "start";
-        var lx = rx + (align === "end" ? -4 : 4);
-        kids.push(svgNode("text", {x: lx.toFixed(1), y: T_CPU + 11, "text-anchor": align, "class": "vmh-caption"}, null, oldC + "\u2192" + newC + " vCPU \u00b7 " + F.dayShort(rAt)));
-        kids.push(svgNode("text", {x: lx.toFixed(1), y: T_MEM + 11, "text-anchor": align, "class": "vmh-caption"}, null, oldM + "\u2192" + newM + " GB"));
-      } else {
-        var cc = rAt > 0 && s.to < rAt ? oldC : newC;
-        var cm = rAt > 0 && s.to < rAt ? oldM : newM;
-        kids.push(svgNode("path", {d: "M" + L + "," + yCpu(cc).toFixed(1) + "H" + endX, fill: "none", "class": "vmh-s-cpu vmh-line"}));
-        kids.push(svgNode("path", {d: "M" + L + "," + yMem(cm).toFixed(1) + "H" + endX, fill: "none", "class": "vmh-s-mem vmh-line"}));
-        kids.push(svgNode("text", {x: L + 5, y: T_CPU + 11, "class": "vmh-strip-ax"}, null, cc + " vCPU"));
-        kids.push(svgNode("text", {x: L + 5, y: T_MEM + 11, "class": "vmh-strip-ax"}, null, cm + " GB"));
+      function drawSize(field, top, height, scale, unit, cls) {
+        var days = doc.daily || [];
+        var max = days.reduce(function (m, d) { return Math.max(m, d[field] || 0); }, 0);
+        for (var i = 0; i < days.length; i++) {
+          var value = days[i][field];
+          if (!(value > 0)) continue;
+          var start = Date.parse(days[i].day);
+          var end = start + D;
+          while (days[i + 1] && days[i + 1][field] === value && Date.parse(days[i + 1].day) === end) {
+            i++;
+            end += D;
+          }
+          var x = xOf(start), right = xOf(end);
+          var y = top + height - value / max * (height - 14);
+          kids.push(svgNode("line", {x1: x, x2: right, y1: y, y2: y, "class": cls + " vmh-line"}));
+          var label = value / scale + unit;
+          if (right - x >= label.length * 6 + 8) {
+            kids.push(svgNode("text", {x: x + 4, y: top + 11, "class": "vmh-strip-ax"}, null, label));
+          }
+        }
       }
+      drawSize("cpus", T_CPU, H_CPU, 1, " vCPU", "vmh-s-cpu");
+      drawSize("memory_mb", T_MEM, H_MEM, 1024, " GB", "vmh-s-mem");
       (doc.events || []).forEach(function (e) {
         if (e.t < s.from || e.t > s.to || e.kind === "resize") return;
         var ex = xOf(e.t);
@@ -901,9 +889,9 @@
       var hb = honestBox(doc, errMsg);
       if (hb) { out.appendChild(hb); return out; }
 
-      if (!vmObj || vmObj.hist_state === "none" || vmObj.hist_state === "off" || doc.empty_reason === "no_history") {
+      if (!(doc.daily || []).length) {
         out.appendChild(el("div", "vmh-empty", [
-          el("b", null, (vmObj && vmObj.hist_state === "off") ? "Powered off in this range" : "No history in this range"),
+          el("b", null, (vmObj && vmObj.hist_state === "off") ? "Powered off now" : "No history in this range"),
           el("span", "vmh-muted", (vmObj && vmObj.hist_text) || ""),
           rightsizeCard(doc.sizing)
         ]));
@@ -916,7 +904,7 @@
         vmId: state.id,
         from: s.from, to: s.to, step: s.step,
         W: W, L: geom.L, R: geom.R, PW: W - geom.L - geom.R,
-        focusMetric: focusMetric,
+        focusMetric: focusMetric, limits: doc.limits,
         pts: s.pts || {}
       };
 
@@ -952,7 +940,7 @@
         })));
       }
 
-      var cfgWrap = buildConfigLane(doc, vmObj, geom);
+      var cfgWrap = buildConfigLane(doc, geom);
       var cfgFold = api.foldBtn("vmh:cfg", "Size and restarts", cfgWrap, {open: false});
       out.appendChild(el("div", "vmh-fold-sec", [cfgFold, cfgWrap]));
       return out;
@@ -1025,14 +1013,9 @@
       filtered.sort(function (a, b) {
         if (col === "name") return String(a.name || "").localeCompare(String(b.name || "")) * dir;
         if (col === "hist") return String(a.hist_label || "").localeCompare(String(b.hist_label || "")) * dir;
-        var av, bv;
-        if (col === "daysOver") {
-          av = (a.over && a.over[lens]) || 0;
-          bv = (b.over && b.over[lens]) || 0;
-        } else {
-          av = (a.over && a.over[col]) || 0;
-          bv = (b.over && b.over[col]) || 0;
-        }
+        var key = col === "daysOver" ? "all" : col;
+        var av = (a.over && a.over[key]) || 0;
+        var bv = (b.over && b.over[key]) || 0;
         if (av !== bv) return (av - bv) * dir;
         return String(a.name || "").localeCompare(String(b.name || ""));
       });
@@ -1113,7 +1096,7 @@
           }
           visible.forEach(function (r) {
             var href = "#vmware/vm/" + encodeURIComponent(r.id);
-            var emptyHist = r.hist_state === "none" || r.hist_state === "off";
+            var emptyHist = !r.days_present;
             function dayCell(key) {
               if (emptyHist) return "\u2014";
               var n = (r.over && r.over[key]) || 0;
@@ -1129,7 +1112,7 @@
               el("td", "num vmh-c-num" + (activeCol === "mem" ? " vmh-col-active" : ""), dayCell("mem")),
               el("td", "num vmh-c-num" + (activeCol === "ready" ? " vmh-col-active" : ""), dayCell("ready")),
               el("td", "num vmh-c-tkn" + (activeCol === "balloon" ? " vmh-col-active" : ""), dayCell("balloon")),
-              el("td", "num vmh-c-days", ((r.over && r.over[lens]) || 0) + " of " + state.days),
+              el("td", "num vmh-c-days", ((r.over && r.over.all) || 0) + " of " + state.days),
               el("td", "vmh-c-hist", [el("span", "vmh-hist-tag", r.hist_label || "")])
             ], {"data-vmh-row-href": href}));
           });
@@ -1331,12 +1314,12 @@
         var balMax = pBal ? pBal[2] : null;
         var swpMax = pSwp ? pSwp[2] : null;
         var lblT = F.day(pCpu ? pCpu[0] : t);
-        var takenStr = (balMax === null || balMax === undefined) ? "\u2014" : F.num(balMax, "MB") + (swpMax ? " + " + F.num(swpMax, "MB") + " swp" : "");
         ro.textContent = lblT +
           " \u00b7 CPU p95 " + valText("cpu", pCpu && pCpu[1]) +
           " \u00b7 Mem p95 " + valText("mem", pMem && pMem[1]) +
           " \u00b7 Ready p95 " + valText("ready", pRdy && pRdy[1]) +
-          " \u00b7 Taken max " + takenStr;
+          " \u00b7 Balloon max " + valText("balloon", balMax) +
+          " \u00b7 Swap max " + valText("swapped", swpMax);
       }
     }
     function hideHover() {

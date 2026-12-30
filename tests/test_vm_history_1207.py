@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -644,6 +645,207 @@ class VmHistoryDailyTests(unittest.TestCase):
         self.assertEqual(st_no, 200)
         self.assertFalse(det_no["sizing"]["present"])
 
+    # Gate 4. Exercise the actual render functions with a small DOM/SVG stand-in.
+    def _render(self, check, doc=None):
+        with open(os.path.join(STATIC, "vi-vm-history.js"), encoding="utf-8") as fh:
+            js = fh.read().replace("vmwareTop: vmwareTop,", """
+                state, buildConfigLane, buildListTable, renderDailyTable, renderOvertimeTab,
+                buildStripButton, rightsizeCard,""")
+        subprocess.run(["node"], input="""
+            const assert = require("node:assert/strict");
+            const document = {querySelector: () => null};
+            function el(tag, cls, kids, attrs) {
+              return {tag, cls, attrs, kids: [].concat(kids || []), appendChild(c) {this.kids.push(c)}};
+            }
+            const svg = (tag, a, kids, text) => el(tag, a && a.class, kids || text, a);
+            const window = {OpsKit: {chart: {svg, fmt: () => ({dayShort: String, time: String}),
+                niceMax: Math.ceil, lineRuns: (pts, draw) => draw(pts), polyPts: () => "0,0"}}};
+            function find(n, cls) {
+              if (!n || !n.tag) return [];
+              return ((" " + n.cls + " ").includes(" " + cls + " ") ? [n] : [])
+                  .concat(n.kids.flatMap(c => find(c, cls)));
+            }
+        """ + js + """
+            const h = window.VMHistory({src: "/history", el, sevChip: el, foldBtn: el});
+            const geom = {W: 540, L: 40, R: 80};
+            const doc = """ + json.dumps(doc) + ";\n" + check, text=True, check=True)
+
+    def test_g1_unconfigured_and_duplicate_vcenter_lookups(self):
+        other = rs_test._make_vm("other", VC_C_NAME, VC_C_UUID, "vm-other")
+        raw, connect = _make_rs_conn([other], [{"name": VC_C_NAME, "ok": True}])
+        self.addCleanup(raw.close)
+        self.assertIsNotNone(rs_db.read_vm(connect(), VC_C_UUID, "vm-other")["row"])
+        get = self._start_http(rs_conn_fn=connect)
+        url = "/api/ops/rightsize?id="
+        unknown = get(url + VC_A_UUID + ":absent")[:2]
+        self.assertEqual(unknown, (404, {"state": "not_found", "vm": None}))
+        self.assertEqual(get("/api/ops/rightsize")[1]["vms"], [])
+        with patch.object(sp.ops_rightsize.RightsizeReader, "read_vm") as read:
+            self.assertEqual(get(url + VC_C_UUID + ":vm-other")[:2], unknown)
+            self.view["sources"]["vcenter:" + VC_B_NAME]["vc_uuid"] = VC_A_UUID
+            self.assertEqual(get(url + VC_A_UUID + ":vm-resized")[:2], unknown)
+            read.assert_not_called()
+
+    def test_g2_ignored_vm_absent_before_counts(self):
+        db, view = make_fixture_db_and_view(dt.datetime.now(dt.timezone.utc).date())
+        self.addCleanup(db.close)
+        get = self._start_http(db, view)
+        path = "/api/ops/vm-history?days=7"
+        before = get(path)[1]
+        vm = next(r for r in before["vms"] if r["name"] == "app-resized")
+        self.assertEqual(vm["over"]["cpu"], 4)
+        choices = {"entries": [{"kind": "vm", "ref": vm["id"], "mode": "ignore"}],
+                   "rules": [{"scope": "prefix", "what": "vm", "value": "sitea-new", "mode": "hide"}]}
+        with patch.object(sp.ops_hide.HideStore, "read", return_value=choices):
+            after = get(path)[1]
+        self.assertNotIn(vm["id"], [r["id"] for r in after["vms"]])
+        self.assertEqual(after["counts"]["all"], before["counts"]["all"] - 2)
+        self.assertEqual(after["counts"]["cpu"], before["counts"]["cpu"] - 1)
+        self.assertTrue(before["meta"]["gaps"])
+        self.assertFalse(after["meta"]["gaps"])
+        _, filtered = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER,
+                                       now=NOW, exclude_vms=["APP-*"])
+        self.assertNotIn("app-resized", [r["name"] for r in filtered["vms"]])
+
+    def test_g3_stored_sizes_all_transitions_and_blank_days(self):
+        self._render("""
+            function lane(sizes) {
+              const from = Date.UTC(2026, 11, 1), D = 86400000;
+              const daily = sizes.map((n,i) => ({day: new Date(from+i*D).toISOString().slice(0,10),
+                  cpus:n, memory_mb:n && n*4096}));
+              return h.buildConfigLane({daily, series:{from, to:from+sizes.length*D}}, geom);
+            }
+            const labels = n => find(n,"vmh-strip-ax").map(t => t.kids[0]).slice(2);
+            assert.deepEqual(labels(lane(Array(7).fill(8))), ["8 vCPU","32 GB"]);
+            const changed = lane([2,4,8].flatMap(n => Array(10).fill(n)));
+            assert.deepEqual(labels(changed), ["2 vCPU","4 vCPU","8 vCPU","8 GB","16 GB","32 GB"]);
+            for (const cls of ["vmh-s-cpu","vmh-s-mem"]) {
+              const bars = find(lane([8,null,8]),cls);
+              assert.equal(bars.length,2);
+              assert.ok(bars[0].attrs.x2 < bars[1].attrs.x1);
+            }
+        """)
+
+    def test_g4_newest_daily_name_on_list_and_sheet(self):
+        self.db.raw.execute("UPDATE vm_metric_day SET name=CASE WHEN utc_day>=? THEN 'a-new' ELSE 'z-old' END "
+                            "WHERE vm_uuid='vm-resized'", (DAY - dt.timedelta(days=1),))
+        for live in (True, False):
+            if not live:
+                self.view["sources"]["vcenter:" + VC_A_NAME]["snap"]["vms"].pop(0)
+            _, listing = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER, now=NOW)
+            vm = next(r for r in listing["vms"] if r["vm_uuid"] == "vm-resized")
+            _, sheet = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, vm["id"], now=NOW)
+            self.assertEqual((vm["name"], sheet["vm"]["name"]), ("a-new", "a-new"))
+
+    def test_g5_unrounded_memory_limit(self):
+        self.db.raw.execute("UPDATE vm_metric_day SET mem_p95=8999 WHERE vm_uuid='vm-resized'")
+        _, listing = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER, now=NOW)
+        vm = next(r for r in listing["vms"] if r["vm_uuid"] == "vm-resized")
+        self.assertEqual(vm["over"]["mem"], 0)
+        _, doc = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, "vm-101", now=NOW)
+        self.assertEqual(doc["daily"][-1]["mem"]["p95"], 89.99)
+        self._render("""
+            h.state.measure = "mem";
+            const table = h.renderDailyTable(doc);
+            assert.equal(find(table,"vmh-high").length,0);
+            assert.ok(find(table,"num").some(n => n.kids[0] === "<90.0"));
+            doc.daily[0].mem.p95 = 90;
+            assert.equal(find(h.renderDailyTable(doc),"vmh-high").length,1);
+        """, doc)
+
+    def test_g6_powered_off_six_short_days(self):
+        self.db.raw.execute("UPDATE vm_metric_day SET cpu_n=100, vm_uuid='vm-off' "
+                            "WHERE vm_uuid='vm-resized' AND utc_day<?", (DAY,))
+        _, listing = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER, now=NOW)
+        vm = next(r for r in listing["vms"] if r["vm_uuid"] == "vm-off")
+        self.assertEqual(vm["over"]["gaps"], 6)
+        _, doc = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, "vm-104", "7d", now=NOW)
+        self.assertTrue(doc["vm"]["powered_off"])
+        self.assertEqual(len(doc["daily"]), 6)
+        self._render("""
+            assert.equal(find(h.renderOvertimeTab(doc,doc.vm),"vmh-focus-card").length,1);
+        """, doc)
+
+    def test_g7_days_over_total_under_cpu_lens(self):
+        self._render("""
+            h.state.lens = "cpu";
+            h.state.sortCol = "daysOver";
+            const t = h.buildListTable({vms:[
+              {id:"a", name:"a", over:{cpu:4, mem:1, all:5}},
+              {id:"b", name:"b", over:{cpu:3, mem:3, all:6}}]});
+            assert.deepEqual(find(t,"vmh-vm-row").map(r => find(r,"vmh-c-days")[0].kids[0]),
+                             ["6 of 7","5 of 7"]);
+        """)
+
+    def test_g8_independent_daily_maxima(self):
+        self._render("""
+            const pts = {balloon:[[1,0,60]],swapped:[[1,0,60]]};
+            const strip = h.buildStripButton({series:{from:0,to:2,pts},limits:{taken_mb:100}}, "taken", geom);
+            const a = find(strip,"vmh-bar-a")[0].attrs, b = find(strip,"vmh-bar-b")[0].attrs;
+            assert.ok(+a.x + +a.width <= +b.x);
+            assert.equal(a.y, b.y);
+            assert.ok(+b.y > +find(strip,"vmh-limit-thin")[0].attrs.y1);
+        """)
+
+    def test_g9_late_lookup_after_cached_selection(self):
+        with open(os.path.join(STATIC, "vi-rightsize.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        subprocess.run(["node"], input="""
+            const assert = require("node:assert/strict");
+            const window = {addEventListener(){}, portalResponseJson: r => Promise.resolve(r)};
+            const shown = [], document = {getElementById: id => shown.push(id), querySelector: () => null};
+            let reply;
+            const fetch = url => url.includes("?") ? new Promise(r => reply=r)
+                : Promise.resolve({ok:true,state:"ok",vms:[{id:"2",lane:"back"}]});
+        """ + js + """
+            const rs = window.SARightsize;
+            rs.init("/rightsize");
+            setImmediate(async () => {
+              rs.route("vm","1001");
+              rs.route("vm","2");
+              reply({ok:true,vm:{id:"1001",lane:"add"}});
+              await new Promise(setImmediate);
+              assert.deepEqual(shown,["rs-vm-2"]);
+              rs.route("vm","1002");
+              reply({ok:true,vm:{id:"1001",lane:"add"}});
+              await new Promise(setImmediate);
+              assert.deepEqual(shown,["rs-vm-2"]);
+              rs.route("vm","1001");
+              rs.route("","");
+              reply({ok:true,vm:{id:"1001",lane:"add"}});
+              await new Promise(setImmediate);
+              assert.deepEqual(shown,["rs-vm-2"]);
+              rs.route("vm","1001");
+              reply({ok:true,vm:{id:"1001",lane:"add"}});
+              await new Promise(setImmediate);
+              assert.deepEqual(shown,["rs-vm-2","rs-vm-1001"]);
+            });
+        """, text=True, check=True)
+
+    def test_g10_repeated_sheet_lookup_no_schema_or_metadata(self):
+        vm = rs_test._make_vm("app-resized", VC_A_NAME, VC_A_UUID, "vm-resized", "vm-101")
+        raw, connect = _make_rs_conn([vm], [{"name": VC_A_NAME, "ok": True}])
+        self.addCleanup(raw.close)
+        statements = []
+        raw.set_trace_callback(statements.append)
+        reader = sp.ops_rightsize.RightsizeReader(connect=connect)
+        for _ in range(2):
+            _, doc = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER,
+                                   "vm-101", now=NOW, rs_reader=reader)
+            self.assertTrue(doc["sizing"]["present"])
+        self.assertEqual(len(statements), 2)
+        self.assertTrue(all("vm_rightsize_result" in sql for sql in statements))
+        raw.execute("DROP TABLE vm_rightsize_result")
+        self.assertFalse(rs_db.read_vm(connect(), VC_A_UUID, "vm-resized")["present"])
+
+    def test_g11_both_stored_changes_in_overview(self):
+        self._render("""
+            const card = h.rightsizeCard({present:true,verdict:"Too big",
+                cpu:{change:true,now:8,sug:4},mem:{change:true,now:32,sug:16}});
+            const text = find(card,"vmh-sadv")[0].kids[0];
+            assert.ok(text.includes("8 → 4 vCPU") && text.includes("32 → 16 GB"));
+        """)
+
     # ---------- Constant SQL statement count ----------
     def test_list_statement_count_constant_10_vs_2000_vms_production_wiring(self):
         def run_for(n_vms):
@@ -741,7 +943,7 @@ class VmHistoryDailyTests(unittest.TestCase):
         row = vmh._format_daily_row(
             {"utc_day": "2026-12-25", "step_seconds": 7200, "cpus": 4, "memory_mb": 16384, "ready_p95": 1438559}
         )
-        self.assertEqual(row["ready"]["p95"], 4.99)
+        self.assertEqual(row["ready"]["p95"], 1438559 / (7200 * 10 * 4))
 
     # ---------- Scope, access control, error redaction, CSP ----------
     def test_scope_unconfigured_vcenter_and_site_gaps(self):

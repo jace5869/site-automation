@@ -5336,9 +5336,10 @@
     if (r.tab === "rightsize") {
       closeSheet(false);
       rightsize("render", UI.panes.rightsize);
-      if (r.kind === "vm" && r.id) rightsize("route", "vm", r.id);
+      rightsize("route", r.kind, r.id);
       return;
     }
+    rightsize("route", "", "");
     if (r.tab === "netapp" && (!r.kind || r.kind === "list")) {
       vfRead(r.kind === "list" ? r.id : "");
       if (ST.data) renderPane("netapp");
@@ -8896,10 +8897,11 @@
     var off = /off/i.test(String(vmObj.power || ""));
     var crumbs = [{label: "VI & NetApp", hash: "#overview"}, {label: "VMware", hash: "#vmware"}];
     if (hostLbl) crumbs.push({label: hostLbl, hash: "#vmware/host/" + encodeURIComponent(hObj.id || hostLbl)});
-    crumbs.push({label: vmObj.name || id});
+    var vmName = (fb && fb.name) || vmObj.name || id;
+    crumbs.push({label: vmName});
     openSheet({
       eyebrow: "VM \u00B7 " + (hObj.site || "no center"),
-      title: vmObj.name || id,
+      title: vmName,
       sev: off ? "notread" : null,
       sevText: off ? "Powered off" : null,
       sub: (vmObj.svc || "") + (hostLbl ? " \u00B7 on " + hostLbl : ""),

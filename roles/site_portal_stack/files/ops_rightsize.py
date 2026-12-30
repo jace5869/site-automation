@@ -353,14 +353,14 @@ class RightsizeReader:
             "now": now if now is not None else time.time(),
         }
 
-    def read(self, now=None, hide_choices=None, live_doc=None, exclude_vms=None):
+    def read(self, now=None, hide_choices=None, live_doc=None, exclude_vms=None, allowed_vcs=None):
         now_ts = time.time() if now is None else float(now)
         if self.connect is None:
             return self._base("unconfigured", UNCONFIGURED_MESSAGE, now=now_ts)
         conn = None
         try:
             conn = self.connect()
-            res = rs_db.read_results(conn)
+            res = rs_db.read_results(conn, allowed_vcs)
         except Exception as exc:  # noqa: BLE001 - safe message only, never expose DB creds
             if self.log is not None:
                 try:
