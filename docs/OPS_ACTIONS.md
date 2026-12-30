@@ -142,7 +142,7 @@ The artifact is written before a failed host fails the job. A refused request st
 | Code | What happened | Fix |
 | --- | --- | --- |
 | SA-SWNODE-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
-| SA-SWNODE-02 | Failed query, unreachable SolarWinds or expired budget. | Check the SolarWinds connection and time budget. |
+| SA-SWNODE-02 | SolarWinds refused the login (HTTP 401/403), the query failed, SolarWinds was unreachable or the time budget expired. | For a refused login, check the account and its permissions. Otherwise check the SolarWinds connection and time budget. |
 | SA-SWNODE-03 | No unique name match. | Supply a unique node Caption or DNS name. |
 | SA-SWNODE-04 | Node identity changed before the write. | Verify the node identity and run the job again. |
 | SA-SWNODE-05 | SWIS refused the write. | Check the account's node management rights and the node state. |

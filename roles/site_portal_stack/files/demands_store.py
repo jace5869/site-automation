@@ -1497,8 +1497,9 @@ def review_blocked(state):
 class DemandsStore(object):
     """Report DB store for /portal/demands (works with PyMySQL or sqlite3)."""
 
-    def __init__(self, connect_fn, default_sn_url="", db_user="", db_name="site_reports"):
+    def __init__(self, connect_fn, default_sn_url="", db_user="", db_name="site_reports", lock_wait=None):
         self._connect = connect_fn
+        self._lock_wait = lock_wait
         self._default_sn_url = str(default_sn_url or "").strip().rstrip("/")
         self._db_user = str(db_user or "").strip()
         self._db_name = str(db_name or "site_reports").strip() or "site_reports"
@@ -1524,11 +1525,9 @@ class DemandsStore(object):
             self.ensure_schema(_if_due=True)
         return self._schema_error
 
-    @staticmethod
-    def _session_lock_wait(cur, conn=None):
-        # Let MySQL report 1205 before the portal's 30 s socket timeout.
+    def _session_lock_wait(self, cur, conn=None):
         try:
-            cur.execute("SET SESSION innodb_lock_wait_timeout = 10")
+            cur.execute("SET SESSION innodb_lock_wait_timeout = %d" % self._lock_wait)
         except Exception as exc:
             kind, _msg = classify_db_error(exc, conn=conn)
             if kind == "database" and getattr(conn, "open", True) is not False:
@@ -1545,7 +1544,7 @@ class DemandsStore(object):
         try:
             cur = conn.cursor()
             try:
-                if not is_sq:
+                if not is_sq and self._lock_wait is not None:
                     self._session_lock_wait(cur, conn)
                 res = fn(conn, cur, is_sq)
             except Exception:
@@ -1594,15 +1593,12 @@ class DemandsStore(object):
     def _is_tap_concurrency_err(self, exc):
         if self._is_unique_err(exc):
             return True
-        code = exc.args[0] if getattr(exc, "args", None) and isinstance(exc.args[0], int) else None
-        if code in (1205, 1213):
+        if _db_error_code(exc) == 1213:
             return True
         msg = str(exc or "").lower()
         return (
             "1213" in msg
             or "deadlock" in msg
-            or "1205" in msg
-            or "lock wait timeout" in msg
             or "database is locked" in msg
         )
 

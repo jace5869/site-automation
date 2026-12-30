@@ -324,13 +324,11 @@ class TestDemandsStoreSQLite(unittest.TestCase):
             self.assertEqual(rows[::2], [("Other", "Email label retired")] * 2)
             self.assertNotEqual(rows[1][1], "Email label retired")
 
-    def test_lock_mysql_setting_first_on_every_connection(self):
-        connections = [Mock(), Mock()]
-        store = ds.DemandsStore(Mock(side_effect=connections))
-        for db in connections:
-            store._run(lambda conn, cur, sq: cur.execute("SELECT 1"))
-            self.assertEqual([c.args[0] for c in db.cursor.return_value.execute.call_args_list],
-                             ["SET SESSION innodb_lock_wait_timeout = 10", "SELECT 1"])
+    def test_lock_mysql_default_keeps_server_setting(self):
+        db = Mock()
+        store = ds.DemandsStore(lambda: db)
+        store._run(lambda conn, cur, sq: cur.execute("SELECT 1"))
+        db.cursor.return_value.execute.assert_called_once_with("SELECT 1")
 
     def test_lock_schema_retry_delay(self):
         for number in DB_WAITS + (1142,):
@@ -503,7 +501,7 @@ class TestDemandsStoreSQLite(unittest.TestCase):
                     def close(self):
                         pass
 
-                store = ds.DemandsStore(_Conn)
+                store = ds.DemandsStore(_Conn, lock_wait=10)
                 with patch.object(ds, "_is_sqlite_conn", return_value=False), \
                         self.assertLogs(ds._log, level="WARNING") as cm:
                     out = store._run(lambda conn, cur, sq: (cur.execute("SELECT 1"), "ok")[1])
@@ -535,7 +533,7 @@ class TestDemandsStoreSQLite(unittest.TestCase):
                     def close(self):
                         pass
 
-                store = ds.DemandsStore(_ConnLost)
+                store = ds.DemandsStore(_ConnLost, lock_wait=10)
                 with patch.object(ds, "_is_sqlite_conn", return_value=False):
                     with self.assertRaises(type(lost)):
                         store._run(lambda conn, cur, sq: cur.execute("SELECT 1"))
@@ -1104,6 +1102,23 @@ class TestDemandsHttpAndAccess(unittest.TestCase):
                 self.assertEqual(out.startswith("HTTP/1.0 200") or out.startswith("HTTP/1.1 200"), started)
                 self.assertNotIn("private-detail", out)
 
+    def test_lock_mysql_portal_setting_first_on_every_connection(self):
+        _, portal, store, tmp = self._make_handler({})
+        self.addCleanup(shutil.rmtree, tmp)
+        portal.cfg.report_db = {"host": "db.corp.example.mil", "user": "portal_rw"}
+        with patch.object(sp.site_report_db, "connect", side_effect=lambda args: (store._connect(), False)):
+            sp.make_handler(portal.cfg, portal, os.path.join(FILES, "static"))
+        self.assertFalse(portal.demands_db.schema_error)
+        for _ in range(2):
+            db = Mock()
+            with patch.object(sp.site_report_db, "connect", return_value=(db, False)) as connect:
+                portal.demands_db._run(lambda conn, cur, sq: cur.execute("SELECT 1"))
+            read_timeout = connect.call_args.args[0]["read_timeout"]
+            self.assertLess(sp.DEMANDS_LOCK_WAIT, read_timeout)
+            self.assertEqual(sp.DEMANDS_LOCK_WAIT, read_timeout - 5)
+            self.assertEqual([c.args[0] for c in db.cursor.return_value.execute.call_args_list],
+                             ["SET SESSION innodb_lock_wait_timeout = %d" % sp.DEMANDS_LOCK_WAIT, "SELECT 1"])
+
     def test_lock_page_and_api_errors(self):
         import html
         handler, portal, store, tmp = self._make_handler({"PORTAL_DEMANDS_SN_PUBLISH": "1"})
@@ -1112,11 +1127,10 @@ class TestDemandsHttpAndAccess(unittest.TestCase):
         detail = "/" + num
         self.assertEqual(store.create_demand(dict(number=num, title="SITEA"), "Writer")[0], 201)
 
-        def request(method, path):
+        def request(method, path, raw=b'{"data_b64":"QQ=="}'):
             req = object.__new__(handler)
             req.path = path
             req.client_address = ("127.0.0.1", 0)
-            raw = b'{"data_b64":"QQ=="}'
             req.headers = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": "CN=AdminUser",
                            "Host": "localhost", "Origin": "https://localhost",
                            "X-Portal-Token": portal.token("AdminUser"), "Content-Type": "application/json",
@@ -1124,6 +1138,19 @@ class TestDemandsHttpAndAccess(unittest.TestCase):
             req.rfile = io.BytesIO(raw)
             req._send = lambda code, body, *a, **kw: (code, body)
             return req.do_POST() if method == "POST" else req.do_GET()
+
+        doc = make_docx(paragraphs=["SITEA"])
+        raw = json.dumps({"filename": "tap.docx", "data_b64": base64.b64encode(doc).decode()}).encode()
+        db = Mock()
+        execute = db.cursor.return_value.execute
+        execute.side_effect = pymysql.err.OperationalError(1205, "Lock wait timeout exceeded; try restarting transaction")
+        with patch.object(store, "_connect", return_value=db) as connect, self.assertLogs(sp.__name__, "WARNING") as logs:
+            status, data = request("POST", "/api/demands" + detail + "/tap", raw)
+        connect.assert_called_once_with()
+        execute.assert_called_once()
+        self.assertIn("FOR UPDATE", execute.call_args.args[0])
+        self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
+        self.assertIn(repr(execute.side_effect), logs.output[0])
 
         gets = [("", "list_demands"), ("?act_status=" + num, "act_states"),
                 (detail + "/revisions/1/download", "get_tap_revision_bytes"),
@@ -1533,7 +1560,7 @@ class TestDemandsRound2Store(unittest.TestCase):
         self.assertFalse(det["messages"][0]["can_edit"])
         self.assertTrue(det["messages"][0]["unread"])
 
-    def test_r2_first_tap_deadlock_1213_and_lock_wait_1205_retry_and_409(self):
+    def test_r2_first_tap_deadlock_1213_and_duplicate_1062_retry_and_409(self):
         doc = make_docx(paragraphs=["Deadlock test"])
         orig_connect = self.store._connect
 
@@ -1583,10 +1610,10 @@ class TestDemandsRound2Store(unittest.TestCase):
         self.assertEqual(c1, 201, o1)
         self.assertEqual(n1, 2)
 
-        # 2. Lock wait timeout 1205 once -> retries once in fresh transaction and succeeds (201)
+        # 2. Duplicate key 1062 once -> retries once in fresh transaction and succeeds (201)
         c2, o2, n2 = run_with_injected_errors(
             "DMNDN0001402",
-            [FakeMySqlErr(1205, "Lock wait timeout exceeded; try restarting transaction")],
+            [FakeMySqlErr(1062, "Duplicate entry")],
         )
         self.assertEqual(c2, 201, o2)
         self.assertEqual(n2, 2)

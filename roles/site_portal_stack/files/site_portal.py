@@ -8158,6 +8158,7 @@ def ad_when(text):
 AD_TREND_HOURS = 24             # a DC's runs of the last 24 h on the page (by read_at: every 30 min is 48 squares)
 AD_TREND_MAX = 144              # at most this many of them (every 10 min); a faster schedule shows its newest 144
 AD_DB_READ_TIMEOUT = 30         # seconds a database read may take (a server that never answers would hold the page's one reader)
+DEMANDS_LOCK_WAIT = AD_DB_READ_TIMEOUT - 5  # let MySQL report 1205 before the socket times out
 AD_HISTORY_DAYS = 7
 
 
@@ -9753,6 +9754,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         demands = demands_store.DemandsStore(
             AdDb(cfg).connect,
             default_sn_url=getattr(cfg, "demands_sn_url", ""),
+            lock_wait=DEMANDS_LOCK_WAIT,
             db_user=str(rdb.get("user") or "").strip(),
             db_name=str(rdb.get("database") or "site_reports").strip() or "site_reports",
         )

@@ -28,16 +28,17 @@ import os
 import sys
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 import pymysql
 
 sys.path.insert(0, "tests")
-from test_demands_store import DB_WAIT_MESSAGE, ds
+from test_demands_store import DB_WAIT_MESSAGE, ds, sp
 
 
 def connect():
     return pymysql.connect(unix_socket=sys.argv[1], user="report_writer", password=os.environ["MYSQL_PASSWORD"],
                            database="site_reports", charset="utf8mb4", connect_timeout=3,
-                           read_timeout=30, write_timeout=30, autocommit=False)
+                           read_timeout=sp.AD_DB_READ_TIMEOUT, write_timeout=30, autocommit=False)
 
 
 # The image starts a temporary server with --skip-networking during initialization.
@@ -55,7 +56,7 @@ else:
     raise RuntimeError("MySQL did not finish initialization")
 
 case = unittest.TestCase()
-store = ds.DemandsStore(connect)
+store = ds.DemandsStore(connect, lock_wait=sp.DEMANDS_LOCK_WAIT)
 case.assertEqual(store.ensure_schema(), (True, ""))
 num = "DMNDN0000001"
 case.assertEqual(store.create_demand(dict(number=num, title="SITEA"), "Writer")[0], 201)
@@ -80,7 +81,7 @@ with connect() as sync, sync.cursor() as cur:
     cur.execute(insert, (num, "second.txt", ds.utc_now()))
 
     start = time.monotonic()
-    case.assertEqual(ds.DemandsStore(connect).ensure_schema(), (True, ""))
+    case.assertEqual(ds.DemandsStore(connect, lock_wait=sp.DEMANDS_LOCK_WAIT).ensure_schema(), (True, ""))
     case.assertLess(time.monotonic() - start, 5)
 
     start = time.monotonic()
@@ -89,11 +90,24 @@ with connect() as sync, sync.cursor() as cur:
     elapsed = time.monotonic() - start
     case.assertEqual(caught.exception.args[0], 1205)
     case.assertEqual(ds._explain_db_err(caught.exception), DB_WAIT_MESSAGE)
-    case.assertLess(elapsed, 15)
+    case.assertGreaterEqual(elapsed, sp.DEMANDS_LOCK_WAIT - 1)
+    case.assertLess(elapsed, sp.AD_DB_READ_TIMEOUT)
     sync.commit()
 
-case.assertEqual(ds.DemandsStore(connect).ensure_schema(), (True, ""))
+    # A sync that finishes after the old 10 s limit must still let the page save.
+    cur.execute("SELECT number FROM demands WHERE number=%s FOR UPDATE", (num,))
+    case.assertEqual(cur.fetchone(), (num,))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        edit = pool.submit(store.update_demand, num, {"title": "SITEA edited"}, "Writer")
+        time.sleep(12)
+        case.assertFalse(edit.done())
+        sync.commit()
+        status, result = edit.result()
+        case.assertEqual(status, 200, result)
+    case.assertEqual(store.get_demand(num)["demand"]["title"], "SITEA edited")
+
+case.assertEqual(ds.DemandsStore(connect, lock_wait=sp.DEMANDS_LOCK_WAIT).ensure_schema(), (True, ""))
 case.assertEqual(store._run(lock_row), (num,))
 case.assertEqual(len(store.get_demand(num)["attachments"]), 2)
-print("PASS - Demands schema during sync, 1205 / SA-DEM-03 after %.1fs, recovery after commit" % elapsed)
+print("PASS - Demands schema during sync, 1205 / SA-DEM-03 after %.1fs, edit stored after 12s" % elapsed)
 PY
