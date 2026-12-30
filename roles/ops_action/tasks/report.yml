@@ -4,7 +4,8 @@
     msg: |-
       {% if ops_dry_run_banner | default('') | length > 0 and ops_record.dry_run %}{{ ops_dry_run_banner }}
       {% endif %}{{ ops_record | ops_audit(ops_targets) }}
-      host | node/state | result | why
+      {% if ops_outcome.reason_notice is defined %}{{ ops_outcome.reason_notice }}
+      {% endif %}host | node/state | result | why
       {% for row in ops_rows %}
       {{ row.host }} | {{ row.node }} | {{ row.result }} | {{ row.why }}
       {% endfor %}

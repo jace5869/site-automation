@@ -1,8 +1,11 @@
 """Plan, apply and verify a single SolarWinds node action per host."""
+import copy
 import datetime
 import fnmatch
 import re
+import threading
 import time
+from http.client import HTTPException
 
 try:
     from ansible.module_utils import site_win_restart_swis as rs
@@ -14,6 +17,10 @@ DURATIONS = ("30m", "1h", "2h", "4h", "8h", "12h", "24h", "72h", "until_remanage
 PICK_EMPTY = "(no SolarWinds nodes available; run SolarWinds - refresh node pick list)"
 PICK_RE = re.compile(r"^N:(\d+)$")
 DRY_RUN_BANNER = "DRY RUN - nothing was changed. Set 'Dry run?' to false to do it."
+# site_win_restart_swis documents the values and isRelative, but not all four verb parameter names.
+# Keep this empty until all four names in positional order are documented independently of the probe.
+UNMANAGE_ARGUMENT_NAMES = ()
+NO_REASON = "This SolarWinds takes no reason through its API. The reason stays in the AAP job."
 
 
 ERROR_CODES = {
@@ -26,6 +33,7 @@ ERROR_CODES = {
     "SA-SWNODE-07": "Check the cluster name and VMware vCenter credential.",
     "SA-SWNODE-08": ("Use a credential whose type has the Injector configuration in "
                      "aap/credential_types/solarwinds_manage.yml, with those fields filled."),
+    "SA-SWNODE-09": "Set solarwinds_manage_send_reason: false and run again.",
 }
 
 
@@ -101,7 +109,50 @@ def filter_and_cap_picks(rows, where_names=None, max_choices=1000):
             "filtered_out": filtered_out, "skipped_blank": skipped_blank}
 
 
-def manage_one(client, host, match, action, span, check, deadline, clock, tz):
+def _reason_signature(rows):
+    if not isinstance(rows, list) or len(rows) != 5:
+        return False
+    names = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        pos, name = row.get("Position"), row.get("Name")
+        if type(pos) is not int or not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z_]\w*", name, re.ASCII):
+            return False
+        names[pos] = name.lower()
+    positions = sorted(names)
+    if positions not in ([0, 1, 2, 3, 4], [1, 2, 3, 4, 5]):
+        return False
+    ordered = tuple(names[i] for i in positions)
+    return (len(set(ordered)) == 5 and ordered[:4] == tuple(n.lower() for n in UNMANAGE_ARGUMENT_NAMES)
+            and "reason" in ordered[4])
+
+
+def _accepts_reason(client):
+    # A socket timeout applies per operation. Bound the total wait too, without changing the host client's settings.
+    accepted = False
+
+    def probe():
+        nonlocal accepted
+        try:
+            rows = reader.query("SELECT Position, Name FROM Metadata.VerbArgument "
+                                "WHERE EntityName = 'Orion.Nodes' AND VerbName = 'Unmanage'", {})
+            accepted = _reason_signature(rows)
+        except Exception:
+            accepted = False
+
+    try:
+        reader = copy.copy(client)
+        reader.timeout, reader.retries = min(10, client.timeout), 0
+        worker = threading.Thread(target=probe, daemon=True)
+        worker.start()
+        worker.join(reader.timeout)
+        return not worker.is_alive() and accepted
+    except Exception:
+        return False  # Failure to start the optional read must not stop node management.
+
+
+def manage_one(client, host, match, action, span, check, deadline, clock, tz, reason="", attempted=None):
     if match.get("picked"):
         if match.get("parse_error"):
             return failed(host, 4, match["parse_error"])
@@ -156,11 +207,30 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz):
         detail = "node"
     if check:
         return dict(row, result="would", why="would %s %s" % (action, detail))
+    if attempted is not None:
+        attempted.add(nid)  # A picked node can also occur under a typed name, even after a failed write.
+    with_reason = action == "unmanage" and bool(reason)
+    if with_reason:
+        args.append(reason)
     try:
         client.invoke(action.capitalize(), args)
-    except rs.sw.SwisError as exc:
+    except (rs.sw.SwisError, HTTPException, OSError) as exc:
+        if with_reason:
+            try:
+                back = rs.by_id(client, nid) if clock() < deadline else None
+                if (back and back["node_id"] == nid and back["unmanaged"]
+                        and rs.same(back, {"from": args[1], "until": until}, tz)):
+                    return dict(row, result="done",
+                                why="unmanaged; SolarWinds answered with an error - reason may not be kept")
+            except (rs.sw.SwisError, HTTPException, OSError, ValueError, TypeError, OverflowError, AttributeError):
+                pass
+            return failed(host, 9, "Could not confirm unmanage with a reason", name)
+        if not isinstance(exc, rs.sw.SwisError):
+            raise
         return failed(host, 5, exc, name)
     why = "%sd %s" % (action, detail)
+    if with_reason:
+        why += " - reason sent"
     if action == "unmanage":
         why += " - to undo: run with action remanage"
     try:
@@ -181,7 +251,18 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz):
     return failed(host, 6, "SolarWinds reports another state after %s" % action, name)
 
 
-def run(client, hosts, action, duration, check, forever_days=3650, budget=300, clock=None, tz=None, picked=None):
+def run(client, hosts, action, duration, check, forever_days=3650, budget=300, clock=None, tz=None, picked=None,
+        send_reason=False, reason="", summary=None):
+    handled_nids = set()
+    options = {}
+    if send_reason and action == "unmanage" and not check:
+        options["attempted"] = handled_nids
+        cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", reason or "").strip()[:200].rstrip()
+        if cleaned:
+            if _accepts_reason(client):
+                options["reason"] = cleaned
+            elif summary is not None:
+                summary["reason_notice"] = NO_REASON
     clock = clock or (lambda: datetime.datetime.now(rs.U))
     start = clock()
     deadline = start + datetime.timedelta(seconds=budget)
@@ -198,7 +279,6 @@ def run(client, hosts, action, duration, check, forever_days=3650, budget=300, c
             for h in typed_hosts:
                 matches[h] = {"typed_error": exc}
     out = []
-    handled_nids = set()
     results = {}
     for h in hosts:
         hs = str(h).strip()
@@ -211,7 +291,7 @@ def run(client, hosts, action, duration, check, forever_days=3650, budget=300, c
                                       why="already handled as node N:%d" % nid)
                 else:
                     row = manage_one(client, h, {"picked": True, "node_id": nid, "caption": p["caption"]},
-                                     action, span, check, deadline, clock, tz)
+                                     action, span, check, deadline, clock, tz, **options)
                     if row.get("result") in ("done", "would", "unchanged"):
                         handled_nids.add(nid)
                     results[h] = row
@@ -230,7 +310,7 @@ def run(client, hosts, action, duration, check, forever_days=3650, budget=300, c
             out.append(dict(host=h, node=m["node"]["name"] or m["node"]["dns"], code="", result="unchanged",
                             why="already handled by picked node N:%d" % nid))
             continue
-        out.append(manage_one(client, h, m, action, span, check, deadline, clock, tz))
+        out.append(manage_one(client, h, m, action, span, check, deadline, clock, tz, **options))
     return out
 
 

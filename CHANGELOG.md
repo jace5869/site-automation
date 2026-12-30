@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.205.3 — 2026-12-31
+
+- **SolarWinds - unmanage / re-manage hosts** can check once before an unmanage run whether the API accepts
+  the survey reason (up to 200 characters). The check is off by default. This release lacks verified argument
+  names, so the reason stays in AAP even with the check on. The job reports this once and makes at most one
+  unmanage attempt per node with the check on. Untested against a real SolarWinds server.
+
+**To set up** — set `solarwinds_manage_send_reason: true` to enable the check. No template field changed, so **AAP - set up job templates** is unnecessary.
+
 ## 1.205.2 — 2026-12-31
 
 - **One SOP for Operations > VI & NetApp.** Help opens the SOP in Docs or as a PDF. Use **Find your task** for fleet and storage checks, host actions, Ask ACT, snapshots, expansion, right-sizing and shift handover.

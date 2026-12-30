@@ -9,6 +9,8 @@ sw_node_cluster: ""
 sw_node_action: unmanage
 # Required reason for the audit record.
 sw_node_reason: ""
+# Check whether Unmanage can take the reason (up to 200 characters). This build lacks verified argument names and keeps the reason in AAP.
+solarwinds_manage_send_reason: false
 # Read and report what would change.
 sw_node_dry_run: true
 # Refuse requests larger than this.

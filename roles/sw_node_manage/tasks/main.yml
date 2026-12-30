@@ -37,6 +37,8 @@
     picked: "{{ _sw_picked_list }}"
     action: "{{ sw_node_action }}"
     duration: "{{ sw_node_duration }}"
+    send_reason: "{{ solarwinds_manage_send_reason }}"
+    reason: "{{ sw_node_reason }}"
     check: "{{ ops_record.dry_run }}"
     zone: "{{ report_time_zone | default('') }}"
     timeout: "{{ sw_node_timeout }}"
