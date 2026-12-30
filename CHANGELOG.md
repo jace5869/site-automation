@@ -2,15 +2,23 @@
 
 ## 1.205.3 — 2026-12-31
 
-- **SolarWinds - unmanage / re-manage hosts** can now add the reason to the node's notes in SolarWinds.
-  The default keeps it in AAP. After all hosts finish, the job uses any time left to add one note per
-  confirmed unmanage window (500 characters including the end time and job ID). The summary counts
-  unconfirmed windows separately. Only a reply with the node note ID counts as written. A missing note
-  leaves the host result unchanged. Check mode previews the write. Re-manage has no notes or note summary.
-  An invalid setting stops the job before it contacts SolarWinds (`SA-SWNODE-10`).
-  Untested against real SolarWinds. Run it once on one host and look at the node.
+- **SolarWinds - unmanage / re-manage hosts can put the reason on the node.** New setting
+  `solarwinds_manage_reason_to` (default `"off"`: the reason stays in AAP, as before). With `"note"`, the job adds
+  one node note per host after SolarWinds confirms the unmanage window: the end time, the AAP job number and the
+  reason (500 characters in all). The job result never changes because of a note; the summary counts the notes by
+  outcome: written, not written, unknown, skipped and not confirmed.
+- **Re-manage removes the note.** Once SolarWinds confirms the node is managed again, the job removes the reason
+  notes this job wrote on that node, and only those. A note that could not be read or removed is named in
+  the summary (`SA-SWNODE-11`). A window that ends on its own leaves the note until the next re-manage run for that
+  host.
+- **Dry runs and Check mode change nothing.** They say what would be written or removed. A wrong setting stops the
+  job before it contacts SolarWinds (`SA-SWNODE-10`).
+- **Not tested on a real SolarWinds.** Run it on one host first and look at the node's notes after unmanage and
+  again after re-manage.
 
-**To set up** — set `solarwinds_manage_reason_to: "note"` to enable notes. No AAP set-up job is needed.
+**To set up** — add `solarwinds_manage_reason_to: "note"` to the extra variables of **SolarWinds - unmanage /
+re-manage hosts** (or to your site settings). No AAP set-up job is needed. The SolarWinds account needs the right to
+add and delete node notes.
 
 ## 1.205.2 — 2026-12-31
 

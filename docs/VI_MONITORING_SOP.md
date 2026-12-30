@@ -401,6 +401,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.205.3 | 2026-12-31 | None | None |
 | 1.205.2 | 2026-12-31 | Help links to one SOP | 1–14 |
 | 1.205.1 | 2026-12-30 | Right-sizing tab | 1, 2 |
 | 1.205.0 | 2026-12-30 | None | None |
