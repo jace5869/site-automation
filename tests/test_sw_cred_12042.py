@@ -150,6 +150,24 @@ class W1MissingCredMessage(unittest.TestCase):
             secrets=(SENTINEL_URL, SENTINEL_USER),
         )
 
+    def test_username_blanks_only(self):
+        self._assert_missing(
+            {"SOLARWINDS_MANAGE_URL": SENTINEL_URL, "SOLARWINDS_MANAGE_USERNAME": " \t ",
+             "SOLARWINDS_MANAGE_PASSWORD": SENTINEL_PASS},
+            expected_names=("user name",),
+            forbidden_names=("address", "password"),
+            secrets=(SENTINEL_URL, SENTINEL_PASS),
+        )
+
+    def test_password_blanks_only(self):
+        self._assert_missing(
+            {"SOLARWINDS_MANAGE_URL": SENTINEL_URL, "SOLARWINDS_MANAGE_USERNAME": SENTINEL_USER,
+             "SOLARWINDS_MANAGE_PASSWORD": "  \n"},
+            expected_names=("password",),
+            forbidden_names=("address", "user name"),
+            secrets=(SENTINEL_URL, SENTINEL_USER),
+        )
+
     def test_all_empty(self):
         self._assert_missing(
             {},

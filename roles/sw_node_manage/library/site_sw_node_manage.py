@@ -26,8 +26,8 @@ def main():
         tz = None
     missing = [label for label, value in (
         ("address", url.strip()),
-        ("user name", user),
-        ("password", password),
+        ("user name", user.strip()),
+        ("password", password.strip()),
     ) if not value]
     try:
         if missing:
