@@ -1727,7 +1727,8 @@ class ViAttnBrowserTests(unittest.TestCase):
         self._assert_fit(cdp, "q6-sheet-pop-1280", 1280)
         state["posts"].clear()
         cdp.js("[...document.querySelectorAll('.hx-pop button')].find(b => b.textContent.includes('Save')).click()")
-        self._wait_rev(cdp, 2)
+        # The return to the page was saved as revision 2 by the read above; this Save makes revision 3.
+        self._wait_rev(cdp, 3)
         self.assertEqual(state["posts"][0]["status"], 200)
         self.assertEqual(state["posts"][0]["body"]["op"], "set", "returned entry Change posted edit instead of set: %r" % state["posts"][0]["body"])
         self.assertTrue(state["posts"][0]["body"].get("keys"))
