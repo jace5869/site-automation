@@ -31,6 +31,13 @@ A running VM stays on even if Tools never answers.
 **Put the old size back** requires the original apply job's saved result from the same
 organization and project, the same VM inventory ID and a new approval. A restore cannot itself be restored.
 
+## Using the portal
+
+1. Open **VI & NetApp → Right-sizing**, tick up to 10 VMs and click **Request resize ›**. The button appears only when `vm_resize` is set up, the report database is present, and you have Run access on **VM - resize (approved)**. Results older than 36 hours or more than 10 usable VMs disable the button with the reason. A ticked row that cannot be requested shows why at the tick.
+2. On the request page (`/portal/ops/resize`), adjust sizes with the native pick lists (whole vCPUs; memory changes in whole GB; recommended direction only, within half to double, respecting guest minimums). Check each VM's mode chip (**Live**, **Needs a shutdown**, **Off now**, or **Checked by the job**), notes, and the folded **Not in this request** list. Click **Leave off** to drop a VM, enter a plain 5–200 character reason, and click **Check and request approval**. Changes start right after approval (24-hour approval limit).
+3. On the job page, review the check plan, warnings, and refused VMs. While the apply job runs, finished VMs appear one line at a time from `SA-RESIZE-RESULT` log lines. At the end, read the result table (outcome, code, one-line fix) and, for changed VMs, click **Put the old size back ›** (swapped, locked sizes, own reason, own approval). A cancelled job has no saved result and offers no restore; a restore result offers no further restore.
+4. Opening **Actions → Resize VMs (approved)** never shows a raw JSON field; it links back to **VI & NetApp › Right-sizing**.
+
 ## Set up
 
 1. Map `vmware` and `aap` for both jobs in `aap_templates_credentials`.
@@ -123,3 +130,23 @@ environment cannot run recovery. Keep job history for restores. No real vCenter 
 | SA-RESIZE-37 | The VM is on at the reported size, but Tools did not answer. The run stops. Check the console and Tools service. |
 | SA-RESIZE-38 | Earlier VM stopped this batch. Resolve it and resubmit untouched VMs. |
 | SA-RESIZE-39 | All refused. Correct the listed causes before requesting again. |
+| SA-RESIZE-40 | Direct or generic launch blocked. Start VM resizes from VI & NetApp › Right-sizing. |
+| SA-RESIZE-41 | Missing Run permission on VM - resize (approved). Ask a portal admin to grant Run access. |
+| SA-RESIZE-42 | Action vm_resize, workflow, or report database unavailable. Check portal setup and the Report database credential. |
+| SA-RESIZE-43 | Invalid request format, key, duplicate JSON key, or value type. Reload Right-sizing and submit a fresh selection. |
+| SA-RESIZE-44 | Reason must be 5–200 plain characters with no control characters or template braces. |
+| SA-RESIZE-45 | Empty selection or over the VM cap (1–10 VMs per request; at most 50 IDs per query). |
+| SA-RESIZE-46 | Duplicate VM in request. Remove the repeated entry and try again. |
+| SA-RESIZE-47 | Unknown VM or missing valid vCenter/VM/run UUID. Refresh Right-sizing and rerun the full report. |
+| SA-RESIZE-48 | VM is hidden or ignored on VI & NetApp. Bring it back in Hidden and ignored before requesting a resize. |
+| SA-RESIZE-49 | VM is protected, excluded, or a management appliance. Leave it out of the request. |
+| SA-RESIZE-50 | Ineligible lane or flags. Only Give back and Add rows without CPU limits or memory taken back are allowed. |
+| SA-RESIZE-51 | Right-sizing result is older than 36 hours or in the future. Run the full VM - right-sizing report first. |
+| SA-RESIZE-52 | VM's vCenter is not in the portal's allowed vCenters. Check vCenter configuration. |
+| SA-RESIZE-53 | Cluster partner conflict. Leave one partner off and request it in a separate run. |
+| SA-RESIZE-54 | Target size breaks Rule H (direction, half–double, guest floor, whole GB, or held resource). Pick an allowed option. |
+| SA-RESIZE-55 | Restore job not found or not visible to you. Check the job ID and your access. |
+| SA-RESIZE-56 | Restore job is not a completed apply step of workflow VM - resize (approved). |
+| SA-RESIZE-57 | Apply job has no saved vm_resize_result (cancelled, killed, or running). Put the old size back is unavailable. |
+| SA-RESIZE-58 | Restore of a restore is refused. Use the original resize apply job instead. |
+| SA-RESIZE-59 | No changed VM from that apply job matches the restore request. |

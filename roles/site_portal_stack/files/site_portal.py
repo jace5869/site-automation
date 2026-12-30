@@ -92,6 +92,10 @@ try:
     import ops_rightsize  # noqa: E402  VI & NetApp Right-sizing tab reader
 except ImportError:
     ops_rightsize = None
+try:
+    import ops_resize  # noqa: E402  1.208.0: VM resize from Right-sizing with approval
+except ImportError:
+    ops_resize = None
 import wall_model  # noqa: E402  1.130.0: the ops-center wall's rules and model (standard library, no I/O)
 try:
     import wall_live  # noqa: E402  1.130.0: the wall's live collector (vCenter and ONTAP, read-only by construction)
@@ -965,6 +969,12 @@ class Config(object):
         except Exception as werr:  # pylint: disable=broad-except  (never "as e": e is this method's settings)
             self.wall_why = "the wall's settings could not be read (%s) - the wall is off; fix them and run Site portal - deploy" % clean(str(werr), 120)
             self.wall, self.wall_logins = False, {}
+        _wall_excl_vms = ((self.wall_opts or {}).get("exclude") or {}).get("vms") or ()
+        self.vm_resize_policy = (
+            ops_resize.policy_from_env(e, _wall_excl_vms) if ops_resize is not None
+            else {"max_vms": 10, "min_vcpus": 2, "min_vcpus_windows": 2, "min_mem_gb": 2.0, "min_mem_gb_windows": 4.0,
+                  "protected": [], "exclude": list(_wall_excl_vms), "partner_groups": [], "workflow_name": "VM - resize (approved)"}
+        )
         # 1.198.0: portal-added sources (section 7.1 & 7.2)
         self.portal_sources = bool(self.wall and flag(g("PORTAL_SOURCES", "1")))
         self.ops_sources_template = str(g("PORTAL_OPS_SOURCES_TEMPLATE", "Site portal - sources")).strip() or "Site portal - sources"
@@ -4400,13 +4410,18 @@ class Portal(object):
         values["lvm_room"] = lv["room"]
         return self._launch(cn, ip, name, action, values, confirmation=confirmation)
 
-    def launch(self, cn, ip, name, sent, sig=None, job_type=None, expand=None, confirmation=None, publish=None):
+    def launch(self, cn, ip, name, sent, sig=None, job_type=None, expand=None, confirmation=None, publish=None, resize_meta=None):
         """-> (HTTP code, answer). sig: the fingerprint of the template the form was drawn from (a found template): a different one is not started."""
         # Refuse stale or crafted picks before discovery, inventory resolution or any AAP request.
         if not getattr(self.cfg, "act_enabled", True) and (name in rules.ACT_ACTIONS or rules.act_action(self.actions.get(name, {}))):
             return 403, {"error": ACT_OFF_ERROR}
         if name == "demand_publish" and not publish:
             return 403, {"error": "Confirm the publish from the demand page."}
+        wf_resize = (getattr(self.cfg, "vm_resize_policy", None) or {}).get("workflow_name", "VM - resize (approved)")
+        if name == "vm_resize" and not resize_meta:
+            msg = ops_resize.error_body("SA-RESIZE-40") if ops_resize is not None else {"error": "Start VM resizes from VI & NetApp > Right-sizing."}
+            self.log.add({"event": "refused", "user": cn, "ip": ip, "action": name, "why": "direct vm_resize launch blocked"})
+            return 403, msg
         snapshot_values = None
         if name in snapshot_inventory.ACTIONS or snapshot_inventory.action_id(self.actions.get(name) or {}):
             snapshot_values, problem = self.snapshot_selection(cn, sent)
@@ -4421,6 +4436,9 @@ class Portal(object):
         if pcp_template(a):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": str(name)[:64], "why": "Linux - PCP enable runs in AAP only"})
             return 403, {"error": PCP_REFUSAL}
+        if ops_resize is not None and ops_resize.is_resize_action(a, wf_resize) and not resize_meta:
+            self.log.add({"event": "refused", "user": cn, "ip": ip, "action": str(name)[:64], "why": "Start VM resizes from VI & NetApp > Right-sizing"})
+            return 403, ops_resize.error_body("SA-RESIZE-40")
         if (isinstance(sent, dict) and str(sent.get("finding_id", "")).startswith("container:")
                 and not self.cfg.admin_allowed(cn)):
             return 403, {"error": "A portal administrator must launch container triage."}
@@ -4469,6 +4487,9 @@ class Portal(object):
             # Bind any second confirmation to this selection. Only the generated ID goes to AAP.
             a = dict(a, publish_request=publish)
             values, problems = {}, {}
+        elif name == "vm_resize" and resize_meta:
+            a = dict(a, resize_request=True, resize_meta=resize_meta)
+            values, problems = {"vm_resize_request": sent["vm_resize_request"]}, {}
         elif snapshot_inventory.action_id(a):
             values, problem = (snapshot_values, "") if snapshot_values is not None else self.snapshot_selection(cn, sent)
             if problem:
@@ -4578,6 +4599,14 @@ class Portal(object):
                     return 409, {"error": "SA-SNPUB-01: " + (why or "Set the publish template job type to Run.")}
             elif action.get("name") == "demand_publish":
                 return 409, {"error": "SA-SNPUB-01: Check the demand publish playbook on this template."}
+            wf_resize = (getattr(self.cfg, "vm_resize_policy", None) or {}).get("workflow_name", "VM - resize (approved)")
+            if ops_resize is not None and live_name and ops_resize.is_resize_action(
+                    dict(data, aap={"type": "workflow" if kind == "workflow_job_templates" else "job", "name": live_name}), wf_resize):
+                if action.get("name") != "vm_resize" or not action.get("resize_request"):
+                    return 403, ops_resize.error_body("SA-RESIZE-40")
+            elif action.get("name") == "vm_resize":
+                return 409, (ops_resize.error_body("SA-RESIZE-42", "Check the VM - resize (approved) workflow in AAP.")
+                             if ops_resize is not None else {"error": "Check the VM - resize (approved) workflow in AAP."})
             if live_name and str(data.get("playbook") or "").endswith("servicenow_demand_sync.yml"):
                 return 403, {"error": "Demand sync runs on its schedule. Start ACT reviews in Demands."}
             live_snapshot = snapshot_inventory.playbook_action(data.get("playbook")) if live_name and kind == "job_templates" else ""
@@ -4728,6 +4757,8 @@ class Portal(object):
         shown_values = rules.mask(a, values)
         if name == "lvm_grow":
             shown_values.pop("lvm_room", None)
+        if name == "vm_resize" and a.get("resize_meta"):
+            shown_values = dict(a["resize_meta"].get("shown") or {})
         kind = "workflow_job_templates" if a["aap"]["type"] == "workflow" else "job_templates"
         if "template_inventory" in a:
             raw_inventory = a["template_inventory"]
@@ -4814,6 +4845,13 @@ class Portal(object):
             self.log.add({"event": "launch_failed", "user": cn, "ip": ip, "action": name, "job_id": jid,
                           "why": problem, "cancel_http": ccode})
             return 409, {"error": "SA-SNAP-02: %s Check the template's launch settings." % problem, "job_id": jid}
+        if name == "vm_resize" and ("extra_vars" in ignored or "vm_resize_request" in ignored):
+            ccode, _ = self.aap.call("POST", "workflow_jobs/%d/cancel/" % jid, {})
+            self.log.add({"event": "launch_failed", "user": cn, "ip": ip, "action": name, "job_id": jid,
+                          "why": "AAP ignored vm_resize_request", "cancel_http": ccode})
+            return 409, {"code": "SA-RESIZE-42",
+                         "error": "SA-RESIZE-42: AAP ignored vm_resize_request (workflow %d cancelled). Enable the workflow survey." % jid,
+                         "job_id": jid}
         if job_type == "check" and "job_type" in ignored:
             # the template stopped asking the Job type between the form and the launch: AAP runs it for real - cancelled at once
             # (the expand playbook stops on its own before any change too: ontap_expand_require_check)
@@ -5238,6 +5276,7 @@ class Portal(object):
                 sf = n.get("summary_fields") or {}
                 j = sf.get("job") or {}
                 steps.append({"name": (sf.get("unified_job_template") or {}).get("name") or j.get("name") or "",
+                              "identifier": str(n.get("identifier") or ""),
                               "job": j.get("id"), "type": j.get("type") or (sf.get("unified_job_template") or {}).get("unified_job_type", ""),
                               "status": j.get("status") or ("not run" if n.get("do_not_run") else "waiting"),
                               "failed": bool(j.get("failed")),
@@ -5248,17 +5287,47 @@ class Portal(object):
             view["steps"] = steps
             view["artifacts"] = {}
             links, arts = [], []
+            resize_plan_raw = resize_result_raw = None
+            apply_job_id, apply_status = None, ""
             for s in steps:
+                if s.get("identifier") == "apply" or s.get("name") == "VM - resize - apply":
+                    apply_job_id = s.get("job")
+                    apply_status = s.get("status") or ""
                 if s["job"] and s["type"] == "job" and s["status"] in DONE:
                     code, jd = self.aap.call("GET", "jobs/%d/" % s["job"])
                     if code == 200:
                         art = jd.get("artifacts") or {}
                         links += links_in(art)
                         arts.append(art)
+                        if isinstance(art.get("vm_resize_plan"), dict):
+                            resize_plan_raw = art["vm_resize_plan"]
+                        if isinstance(art.get("vm_resize_result"), dict):
+                            resize_result_raw = art["vm_resize_result"]
                         s["plan"] = approval_summary(art.get("site_approval_summary"))
                         s["has_plan"] = isinstance(art.get("site_approval_summary"), dict)
                         s.update(deploy_artifacts(art, s["job"]))
                         s["deploy_plan"] = self.placed_plan(jid, s["deploy_plan"])
+            if ops_resize is not None:
+                wf_resize_name = (getattr(self.cfg, "vm_resize_policy", None) or {}).get("workflow_name", "VM - resize (approved)")
+                is_resize_wf = (r.get("action") == "vm_resize" or u.get("name") == wf_resize_name
+                                or resize_plan_raw is not None or resize_result_raw is not None)
+                if is_resize_wf:
+                    apply_lines = []
+                    if apply_job_id and (apply_status not in DONE or resize_result_raw is None):
+                        apply_lines = self._job_stdout_lines(int(apply_job_id))
+                    can_res = False
+                    if cn and getattr(self.cfg, "operations", True) and "vm_resize" in self.actions:
+                        try:
+                            can_res = bool(template_allowed(self.cfg, cn, self.actions["vm_resize"])
+                                           and self.state("vm_resize")[0] is not None
+                                           and not self.state("vm_resize")[1])
+                        except Exception:
+                            can_res = False
+                    view["resize"] = ops_resize.summarize_job_resize(
+                        resize_plan_raw, resize_result_raw,
+                        apply_job_id=apply_job_id, apply_status=apply_status,
+                        apply_log_lines=apply_lines, can_restore=can_res,
+                    )
             view["links"] = [{"label": k, "url": v} for k, v in links]
             view["buttons"] = result_buttons(arts)
             self.outcome(view, arts, rec or parent or {})
@@ -5284,6 +5353,25 @@ class Portal(object):
                 events.extend(page["results"])
                 next_page = self.aap._relative(page.get("next"))
             events = [x for x in reversed(events[:self.cfg.events]) if isinstance(x, dict)]     # Neon #6: never a crash on an odd event
+            if ops_resize is not None:
+                raw_lines = [line for e in events for line in ANSI.sub("", str(e.get("stdout") or "")).splitlines()]
+                is_resize_child = (isinstance(art.get("vm_resize_plan"), dict) or isinstance(art.get("vm_resize_result"), dict)
+                                   or any("SA-RESIZE-RESULT " in line for line in raw_lines))
+                if is_resize_child:
+                    can_res = False
+                    if cn and getattr(self.cfg, "operations", True) and "vm_resize" in self.actions:
+                        try:
+                            can_res = bool(template_allowed(self.cfg, cn, self.actions["vm_resize"])
+                                           and self.state("vm_resize")[0] is not None
+                                           and not self.state("vm_resize")[1])
+                        except Exception:
+                            can_res = False
+                    view["resize"] = ops_resize.summarize_job_resize(
+                        art.get("vm_resize_plan"), art.get("vm_resize_result"),
+                        apply_job_id=jid if (jd.get("playbook") or "").endswith("vm_resize_apply.yml") else None,
+                        apply_status=u.get("status", ""),
+                        apply_log_lines=raw_lines, can_restore=can_res,
+                    )
             view["check_mode"] = (jd.get("job_type") or u.get("job_type")) == "check"
             view["readable"] = [line for e in events for line in output_event_lines(e)]
             # Keep the bounded, ANSI-free output field of the existing JSON API.
@@ -5303,6 +5391,26 @@ class Portal(object):
             if links:
                 view["troubleshoot"] = links[0]["href"]
         return 200, view
+
+    def _job_stdout_lines(self, jid):
+        """Read bounded stdout lines from an apply job's events (for SA-RESIZE-RESULT progress)."""
+        cap = min(1000, max(int(getattr(self.cfg, "events", 300) or 300), 300))
+        code, ev = self.aap.call("GET", "jobs/%d/job_events/?order_by=-counter&page_size=%d" % (jid, min(cap, 200)))
+        if code != 200 or not isinstance(ev, dict):
+            return []
+        events = list(ev.get("results") or [])
+        nxt = self.aap._relative(ev.get("next"))
+        while nxt and len(events) < cap:
+            pcode, page = self.aap.call("GET", nxt)
+            if pcode != 200 or not isinstance(page, dict) or not page.get("results"):
+                break
+            events.extend(page["results"])
+            nxt = self.aap._relative(page.get("next"))
+        out = []
+        for e in reversed(events[:cap]):
+            if isinstance(e, dict) and e.get("stdout"):
+                out.extend(ANSI.sub("", str(e["stdout"])).splitlines())
+        return out
 
     def outcome(self, view, arts, rec):
         """view["result"] - the fix's portal_result (the last step's that has one): Fixed, Still there, Not checked - and
@@ -7139,6 +7247,29 @@ def action_page(cfg, portal, cn, name, query, embed=False):
             return message if embed else shell(cfg, a["title"], message, cn, page="actions")
         link = '<a class="btn" href="%sops/snapshots">Choose snapshots</a>' % esc(cfg.path)
         return link if embed else shell(cfg, a["title"], link, cn, page="actions")
+    wf_resize = (getattr(cfg, "vm_resize_policy", None) or {}).get("workflow_name", "VM - resize (approved)")
+    if ops_resize is not None and ops_resize.is_resize_action(a, wf_resize):
+        if not getattr(cfg, "operations", True):
+            msg = "Operations VI & NetApp is off here (portal_operations: false)."
+            block = '<p class="note warn">%s</p>' % esc(msg)
+        elif not cfg.page_allowed(cn, "ops"):
+            block = '<p class="note warn">%s</p>' % esc(portal_access.denied_message(cfg, "ops"))
+        else:
+            block = (
+                '<p class="lede">Start this from VI &amp; NetApp \u203a Right-sizing.</p>'
+                '<p>Tick up to 10 VMs on the Right-sizing tab and click <b>Request resize</b>. '
+                'The portal builds the request JSON from fresh database rows; raw JSON is not entered here.</p>'
+                '<div class="btns"><a class="btn pri" href="%sops#rightsize">Open VI &amp; NetApp \u203a Right-sizing \u203a</a></div>'
+                % esc(cfg.path)
+            )
+        if embed:
+            return '<div class="dbody"><h2 id="dlg-t">%s</h2>%s</div>' % (esc(a["title"]), block)
+        body = (
+            '<div class="hero"><p class="crumb"><a href="%s">Actions</a><span>/</span><span class="eyebrow">VMware</span></p>'
+            '<h1>%s</h1></div><section class="card panel">%s</section>'
+            % (actions_url(cfg), esc(a["title"]), block)
+        )
+        return shell(cfg, a["title"], body, cn, token=portal.token(cn), page="action")
     jt_html, jt_ok = job_type_html(a, query)
     xq = query.get(NETAPP_EXPAND)
     xq = (xq[-1] if isinstance(xq, list) and xq else xq) or ""
@@ -7624,7 +7755,7 @@ def again_href(cfg, portal, cn, j):
     """1.78.4: 'Run again with the same answers' on a finished job: the confirm page of its action with the answers filled in (never a password, nothing that was hidden);
     the person still presses Run there. '' when the action is gone or off, the person may not run it, or it was a step of another job."""
     a = portal.actions.get(j.get("action") or "")
-    if not a or j.get("via") or not template_allowed(cfg, cn, a):
+    if not a or j.get("via") or j.get("action") == "vm_resize" or not template_allowed(cfg, cn, a):
         return ""
     q = []
     for k, v in (j.get("values") or {}).items():
@@ -8036,6 +8167,234 @@ def job_answers_html(portal, j):
     return '<div><h3>Answers - what the run was started with</h3><dl>%s</dl></div>' % "".join(rows)
 
 
+def _rz_fmt_gb(mb):
+    if mb is None:
+        return "-"
+    gb = mb / 1024.0
+    return ("%d GB" % int(gb)) if gb == int(gb) else ("%.1f GB" % gb)
+
+
+def _rz_mode_chip(mode):
+    info = {
+        "live": ("s-ok", "Live"),
+        "shutdown": ("s-warn", "Needs a shutdown"),
+        "offline": ("s-maint", "Off now"),
+    }.get(mode, ("s-info", "Checked by the job"))
+    return '<span class="gl-chip xs %s">%s</span>' % (info[0], esc(info[1]))
+
+
+def _rz_outcome_chip(outcome):
+    info = {
+        "changed": ("s-ok", "Changed"),
+        "unchanged": ("s-info", "Unchanged"),
+        "skipped": ("s-warn", "Skipped"),
+        "put_back": ("s-critical", "Put back"),
+        "failed": ("s-critical", "Failed"),
+        "not_attempted": ("s-maint", "Not attempted"),
+    }.get(outcome, ("s-maint", outcome or "Unknown"))
+    return '<span class="gl-chip xs %s">%s</span>' % (info[0], esc(info[1]))
+
+
+def resize_job_html(cfg, rz):
+    """Render the VM resize plan, live progress (SA-RESIZE-RESULT), result table, and restore links."""
+    if not isinstance(rz, dict):
+        return ""
+    stage = rz.get("stage") or "check"
+    is_restore = bool(rz.get("is_restore"))
+    parts = ['<div class="rz-job-wrap">']
+
+    # Step strip
+    cur = {"check": 1, "plan": 2, "apply": 3, "done": 4, "canceled": 3}.get(stage, 1)
+    step_labels = [(1, "Check the VMs"), (2, "Approval"), (3, "Resize one VM at a time")]
+    pills = []
+    for num, lbl in step_labels:
+        cls = "rz-step-pill"
+        if num < cur or stage == "done":
+            cls += " done"
+            mark = "\u2713"
+        elif num == cur:
+            cls += " on"
+            mark = str(num)
+        else:
+            mark = str(num)
+        pills.append('<span class="%s"><span class="rz-step-num">%s</span><span>%s</span></span>' % (cls, mark, esc(lbl)))
+    parts.append('<div class="rz-step-strip" aria-label="Workflow steps">%s</div>' % '<span class="rz-step-sep">\u00b7</span>'.join(pills))
+
+    if rz.get("cancelled_no_result"):
+        parts.append(
+            '<div class="note warn rz-cancel-note" role="alert">'
+            '<b>This job was cancelled before it ended, so there is no saved result.</b> '
+            'AAP saves <code>vm_resize_result</code> only when the play finishes. '
+            'Put the old size back is not available for a cancelled job. Check the last named VM in vCenter before retrying.</div>'
+        )
+
+    final_res = rz.get("final_result")
+    live_res = rz.get("live_results") or []
+    plan = rz.get("plan")
+
+    if final_res is not None:
+        if final_res.get("stopped") and final_res.get("stop_reason"):
+            parts.append('<div class="note bad" role="alert"><b>Run stopped:</b> %s</div>' % esc(final_res["stop_reason"]))
+        rows = final_res.get("results") or []
+        counts = {}
+        for r in rows:
+            counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
+        chips = []
+        for key, lbl, cls in (
+            ("changed", "changed", "s-ok"), ("unchanged", "unchanged", "s-info"),
+            ("skipped", "skipped", "s-warn"), ("put_back", "put back", "s-critical"),
+            ("failed", "failed", "s-critical"), ("not_attempted", "not attempted", "s-maint"),
+        ):
+            if counts.get(key):
+                chips.append('<span class="gl-chip xs %s">%d %s</span>' % (cls, counts[key], lbl))
+        if final_res.get("stopped"):
+            chips.append('<span class="gl-chip xs s-critical">run stopped</span>')
+        if chips:
+            parts.append('<div class="rz-sum-chips">%s</div>' % "".join(chips))
+        trs = []
+        for r in rows:
+            old_sz = "%d vCPU \u00b7 %s" % (r["old_cpu"], _rz_fmt_gb(r["old_memory_mb"]))
+            new_sz = "%d vCPU \u00b7 %s" % (r["new_cpu"], _rz_fmt_gb(r["new_memory_mb"]))
+            fin_sz = ("%d vCPU \u00b7 %s" % (r["final_cpu"], _rz_fmt_gb(r["final_memory_mb"]))) if (r["final_cpu"] is not None and r["final_memory_mb"] is not None) else "unknown"
+            code_html = ('<span class="gl-chip xs rz-code-chip %s">%s</span> ' % (
+                "s-critical" if r["outcome"] in ("failed", "put_back") else "s-warn", esc(r["code"]))) if r.get("code") else ""
+            fix_html = ('<div class="rz-muted">Fix: %s</div>' % esc(r["fix"])) if r.get("fix") else ""
+            restore_btn = ""
+            if r["outcome"] == "changed" and rz.get("can_restore_vms") and rz.get("apply_job_id"):
+                href = "%sops/resize?restore=%d&amp;vm=%s" % (
+                    esc(cfg.path), int(rz["apply_job_id"]),
+                    esc(urllib.parse.quote("%s:%s" % (r["vc_uuid"], r["vm_uuid"]), safe="")),
+                )
+                restore_btn = '<div class="rz-apply-actions"><a class="gl-btn xs" href="%s">Put the old size back \u203a</a></div>' % href
+            took_txt = ("%.1f min" % r["minutes"]) if r.get("minutes") is not None else "-"
+            trs.append(
+                '<tr>'
+                '<td><span class="rz-vm-name">%s</span><span class="rz-vm-sub">%s</span></td>'
+                '<td class="rz-num">%s \u2192 %s<div class="rz-vm-sub">%s</div></td>'
+                '<td class="rz-num">%s<div class="rz-vm-sub">%s</div></td>'
+                '<td>%s %s<div class="rz-mode-why">%s</div>%s%s</td>'
+                '</tr>'
+                % (
+                    esc(r["name"]), esc(r.get("vcenter") or ""),
+                    esc(old_sz), esc(new_sz), _rz_mode_chip(r["mode"]),
+                    esc(fin_sz), esc(took_txt),
+                    _rz_outcome_chip(r["outcome"]), code_html,
+                    esc(r.get("why") or ""), fix_html, restore_btn,
+                )
+            )
+        parts.append(
+            '<div><h3>Resize result</h3>'
+            '<div class="rz-tw"><table class="rz-result-table"><thead><tr>'
+            '<th class="rz-r-vm">VM</th><th class="rz-r-req">Requested</th>'
+            '<th class="rz-r-fin">Final size</th><th class="rz-r-out">Outcome &amp; details</th>'
+            '</tr></thead><tbody>%s</tbody></table></div></div>' % "".join(trs)
+        )
+        if is_restore:
+            parts.append('<p class="rz-muted">Restore run \u2014 no further restore is offered for this result.</p>')
+        elif rz.get("can_restore_vms") and rz.get("changed_count", 0) > 1 and rz.get("apply_job_id"):
+            parts.append(
+                '<div class="btns"><a class="gl-btn sm" href="%sops/resize?restore=%d">Put all %d changed VMs back \u203a</a></div>'
+                % (esc(cfg.path), int(rz["apply_job_id"]), int(rz["changed_count"]))
+            )
+    elif live_res:
+        items_html = []
+        for r in live_res:
+            code_html = (' <span class="gl-chip xs rz-code-chip %s">%s</span>' % (
+                "s-critical" if r["outcome"] in ("failed", "put_back") else "s-warn", esc(r["code"]))) if r.get("code") else ""
+            sz = "%d\u2192%d vCPU \u00b7 %s\u2192%s" % (r["old_cpu"], r["new_cpu"], _rz_fmt_gb(r["old_memory_mb"]), _rz_fmt_gb(r["new_memory_mb"]))
+            items_html.append(
+                '<li class="rz-live-row"><span class="rz-vm-name">%s</span>'
+                '<span class="rz-num rz-muted">%s</span>'
+                '<span>%s%s</span>'
+                '<span class="rz-mode-why">%s</span></li>'
+                % (esc(r["name"]), esc(sz), _rz_outcome_chip(r["outcome"]), code_html, esc(r.get("why") or ""))
+            )
+        heading = "Finished VMs so far (from the job log)" if not rz.get("cancelled_no_result") else "VMs reported before cancellation (no saved result)"
+        parts.append('<div><h3>%s</h3><ul class="rz-live-list">%s</ul></div>' % (heading, "".join(items_html)))
+
+    if plan is not None:
+        ptrs = []
+        for r in plan.get("vms") or []:
+            warns = "; ".join(r.get("warnings") or [])
+            ptrs.append(
+                '<tr>'
+                '<td><span class="rz-vm-name">%s</span><span class="rz-vm-sub">%s</span></td>'
+                '<td class="rz-num">%d \u2192 %d vCPU</td>'
+                '<td class="rz-num">%s \u2192 %s</td>'
+                '<td>%s<div class="rz-mode-why">%s</div></td>'
+                '<td class="rz-note-cell">%s</td>'
+                '</tr>'
+                % (
+                    esc(r["name"]), esc(r.get("vcenter") or ""),
+                    r["old_cpu"], r["new_cpu"],
+                    esc(_rz_fmt_gb(r["old_memory_mb"])), esc(_rz_fmt_gb(r["new_memory_mb"])),
+                    _rz_mode_chip(r["mode"]), esc(r.get("mode_reason") or ""),
+                    ('<span class="rz-note-line">%s</span>' % esc(warns)) if warns else '<span class="rz-note-empty">\u2014</span>',
+                )
+            )
+        if ptrs:
+            parts.append(
+                '<div><h3>Plan%s</h3>'
+                '<p class="rz-muted">Reason: %s \u00b7 Starts right after the approval (expires after 24 hours).</p>'
+                '<div class="rz-tw"><table class="rz-plan-table"><thead><tr>'
+                '<th class="rz-p-vm">VM</th><th class="rz-p-cpu">CPU</th><th class="rz-p-mem">Memory</th>'
+                '<th class="rz-p-mode">Mode</th><th class="rz-p-warn">Warnings</th>'
+                '</tr></thead><tbody>%s</tbody></table></div></div>'
+                % (" (restore old size)" if is_restore else "", esc(plan.get("reason") or ""), "".join(ptrs))
+            )
+        refused = plan.get("refused") or []
+        if refused:
+            rli = "".join(
+                '<li class="rz-refused-item"><span class="rz-vm-name">%s</span>'
+                '<span class="gl-chip xs rz-code-chip s-critical">%s</span>'
+                '<span class="rz-refused-why">%s</span></li>'
+                % (esc(r["name"]), esc(r["code"]), esc(r["why"]))
+                for r in refused
+            )
+            parts.append('<div class="rz-refused-info"><b>Refused by the check (%d)</b><ul class="rz-refused-list">%s</ul></div>' % (len(refused), rli))
+
+    parts.append('</div>')
+    return "".join(parts)
+
+
+def resize_request_page(cfg, portal, cn, statics):
+    """Render /ops/resize inside the standard portal shell."""
+    v = lambda n: statics.get(n, "")
+    head = (
+        '<link rel="stylesheet" href="%sstatic/vm-resize.css?v=%s">'
+        '<script src="%sstatic/vm-resize.js?v=%s" defer></script>'
+    ) % (cfg.path, v("vm-resize.css"), cfg.path, v("vm-resize.js"))
+    a = portal.actions.get("vm_resize")
+    if not a:
+        body = (
+            '<div class="hero"><p class="crumb"><a href="%sops#rightsize">VI &amp; NetApp</a> / Right-sizing</p>'
+            '<h1>Request resize</h1></div>'
+            '<section class="card panel"><p class="note warn">SA-RESIZE-42: Action vm_resize is not configured on this portal.</p></section>'
+            % esc(cfg.path)
+        )
+        return shell(cfg, "Request resize", body, cn, token=portal.token(cn), page="ops", head=head)
+    if not template_allowed(cfg, cn, a):
+        body = (
+            '<div class="hero"><p class="crumb"><a href="%sops#rightsize">VI &amp; NetApp</a> / Right-sizing</p>'
+            '<h1>Request resize</h1></div>'
+            '<section class="card panel"><p class="note bad">SA-RESIZE-41: %s</p>'
+            '<div class="btns"><a class="btn" href="%sops#rightsize">Back to Right-sizing</a></div></section>'
+            % (esc(cfg.path), esc(run_refusal(cfg, cn)), esc(cfg.path))
+        )
+        return shell(cfg, "Request resize", body, cn, token=portal.token(cn), page="ops", head=head)
+    body = (
+        '<div id="vm-resize" data-api="%sapi/ops/resize" data-base="%s" data-tab="%sops#rightsize" data-user="%s">'
+        '<div class="hero"><p class="crumb"><a href="%sops#rightsize">Operations</a><span>/</span>'
+        '<a href="%sops#rightsize">VI &amp; NetApp</a><span>/</span>'
+        '<a href="%sops#rightsize">Right-sizing</a><span>/</span>'
+        '<span class="eyebrow">Request resize</span></p>'
+        '<h1>Resize VMs</h1><p class="lede">Loading selection from Right-sizing\u2026</p></div>'
+        '</div>'
+        '<noscript><p class="note warn">Requesting a VM resize needs scripts turned on for this site.</p></noscript>'
+    ) % (esc(cfg.path), esc(cfg.path), esc(cfg.path), esc(cn), esc(cfg.path), esc(cfg.path), esc(cfg.path))
+    return shell(cfg, "Request resize", body, cn, token=portal.token(cn), page="ops", head=head)
+
+
 def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
     """The right pane of the Jobs page for one job - rendered here, so the page shows the latest snapshot without scripts, and the script swaps this
     same HTML in every 3 s while the job runs (data-done tells it to stop)."""
@@ -8146,6 +8505,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
              '<div><div class="k">Duration</div><div class="v">%s</div></div><div class="wide"><div class="k">Requested by</div><div class="v mono">%s</div></div></div>'
              % (jid, jid, esc(when.replace("-", "‑") if when != "-" else when), esc(shown(cfg, j.get("finished")).replace("-", "‑") or "-"), esc(dur_text(j.get("elapsed")) or "-"), esc(j.get("requested_by", ""))))
     answers = job_answers_html(portal, j)
+    resize_html = resize_job_html(cfg, j.get("resize"))
     result = ""
     r = j.get("result")
     if r:
@@ -8184,14 +8544,14 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
             % (raw_url if raw else url, icon("refresh"), again, aap, int(time.time()), esc(clock(cfg, seconds=True) + (" - " + cfg.tz_name if getattr(cfg, "tz_name", "") else "")),
                "" if done else " \u00b7 refreshes every 10 s while it waits" if approval_wait else " \u00b7 refreshes every 3 s while it runs"))
     return ('<section class="card jd" id="jd" data-job="%d"%s data-done="%d" data-status="%s"%s><div class="hd"><div><h2>%s</h2><p class="muted-line">%s \u00b7 asked for through the portal</p></div>%s</div>'
-            '%s%s%s%s%s%s%s%s%s%s%s%s%s</section>'
+            '%s%s%s%s%s%s%s%s%s%s%s%s%s%s</section>'
             % (jid, (' data-via="%d"' % via) if via else "", 1 if done else 0, esc(st),
                # 1.92.0: waiting for a person - asked again every 10 s, not 3
                ' data-wait="10000"' if approval_wait and not done else "",
                esc(title), "Workflow" if wf else "Job template",
                # 1.117.0: a VM deploy plan that stopped is a stop, amber as its banner, never a red Failed
                ('<span class="chip s-warning">%sStopped</span>' % icon("wait")) if deploy_stopped(vm_plan) else status_chip(st, approval_wait and not done),
-               banner, decide, nowbox, output, hosts, steps, happened, nxt, result, facts, answers, links, foot))
+               banner, decide, resize_html, nowbox, output, hosts, steps, happened, nxt, result, facts, answers, links, foot))
 
 
 def jobs_page(cfg, portal, cn, sel=None, scope="mine", via=None, raw=False):
@@ -8208,7 +8568,7 @@ def jobs_page(cfg, portal, cn, sel=None, scope="mine", via=None, raw=False):
             '<div class="two-pane">%s%s</div>' % (job_list_html(cfg, portal, cn, items, sel, scope), right))
     ask_job_key = ("%d:%d" % (sel, via)) if (sel is not None and via) else (str(sel) if sel is not None else "")
     return shell(cfg, "Jobs", body, cn, token=portal.token(cn), page="jobs",
-                 head='<link rel="stylesheet" href="%sstatic/lvm-grow.css">' % cfg.path,
+                 head='<link rel="stylesheet" href="%sstatic/lvm-grow.css"><link rel="stylesheet" href="%sstatic/vm-resize.css">' % (cfg.path, cfg.path),
                  ask_kind="job" if ask_job_key else "", ask_key=ask_job_key)      # 1.92.0 review: the job page's Approve / Deny post
 
 
@@ -9419,7 +9779,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "vi-rightsize.js", "vi-rightsize.css", "vi-sources.js", "vi-sources.css", "vi-vm-history.js", "vi-vm-history.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page; 1.198.0: + vi-sources; 1.207.0: + vi-vm-history
+OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "vi-rightsize.js", "vi-rightsize.css", "vm-resize.js", "vm-resize.css", "vi-sources.js", "vi-sources.css", "vi-vm-history.js", "vi-vm-history.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page; 1.198.0: + vi-sources; 1.207.0: + vi-vm-history; 1.208.0: + vm-resize
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -10664,7 +11024,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                             cache="no-cache" if cfg.readers_restricted else "max-age=3600")
                 except OSError:
                     return self._send(404, b"", "text/plain")
-            if path in ("/static/lvm-grow.css", "/static/lvm-grow.js", "/static/portal.js", "/static/portal.css", "/static/portal-theme.js", "/static/stigman-go.js", "/static/stigman-open.js",
+            if path in ("/static/lvm-grow.css", "/static/lvm-grow.js", "/static/vm-resize.css", "/static/vm-resize.js", "/static/portal.js", "/static/portal.css", "/static/portal-theme.js", "/static/stigman-go.js", "/static/stigman-open.js",
                         "/static/portal-looks.css", "/static/depth.css", "/static/depth.js", "/static/teams-share.css"):
                 name = path.rsplit("/", 1)[1]
                 with open(os.path.join(static_dir, name), "rb") as fh:
@@ -11294,6 +11654,78 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 run_id = (urllib.parse.parse_qs(u.query).get("run") or [""])[-1]
                 code, out = portal.poll_ops_source(cn, run_id, wall=wall, mgr=ops_sources_mgr)
                 return self._send(code, out, "application/json", cache="no-store")
+            if path == "/ops/resize":
+                if not getattr(cfg, "operations", True):
+                    return self._send(404, message_page(cfg, "Operations off", "Operations page is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
+                return self._send(200, resize_request_page(cfg, portal, cn, statics), "text/html; charset=utf-8")
+            if path == "/api/ops/resize":
+                if not getattr(cfg, "operations", True):
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if ops_resize is None:
+                    return self._send(503, {"error": "SA-RESIZE-42: VM resize module unavailable."})
+                portal.refresh_soon()
+                rz_action = portal.actions.get("vm_resize")
+                if not rz_action:
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", "Action vm_resize is not configured on this portal."))
+                if not template_allowed(cfg, cn, rz_action):
+                    return self._send(403, ops_resize.error_body("SA-RESIZE-41", run_refusal(cfg, cn)))
+                rz_tid, rz_off = portal.state("vm_resize", rz_action)
+                if rz_tid is None or rz_off:
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", rz_off or "VM - resize (approved) is not ready in AAP."))
+                kind_q, val_q, err_q = ops_resize.parse_query(u.query)
+                if err_q is not None:
+                    return self._send(*err_q)
+                if kind_q == "restore":
+                    def _fetch_nodes(wf_id):
+                        return portal.aap.call("GET", "workflow_jobs/%d/workflow_nodes/?page_size=200" % int(wf_id))
+                    code, out = ops_resize.build_restore_model(
+                        val_q,
+                        fetch_job_fn=lambda jid: portal.aap.call("GET", "jobs/%d/" % int(jid)),
+                        fetch_wf_fn=lambda wid: portal.aap.call("GET", "workflow_jobs/%d/" % int(wid)),
+                        fetch_nodes_fn=_fetch_nodes,
+                        visible_wf_fn=lambda wid: bool(portal.visible(cn, int(wid))),
+                        workflow_name=cfg.vm_resize_policy["workflow_name"],
+                        max_vms=cfg.vm_resize_policy["max_vms"],
+                    )
+                    return self._send(code, out, "application/json", cache="no-store")
+                if rs_reader is None or rs_reader.connect is None:
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", "Report database is not configured."))
+                live_doc = None
+                try:
+                    if wall is not None or nal is not None:
+                        live_doc = _build_ops_doc(cn, observe=False)
+                except Exception:
+                    live_doc = None
+                hide_choices = hide_store.read() if hide_store is not None else None
+                collector = getattr(wall, "collector", None)
+                allowed_vcs_cf = None
+                if collector is not None and ops_vm_history is not None:
+                    avcs, _, _ = ops_vm_history.configured_vcenters(collector.view(), cfg)
+                    allowed_vcs_cf = {k.casefold() for k in avcs}
+                def _read_raw_vm(vc_uuid, vm_key):
+                    conn = rs_reader.connect()
+                    try:
+                        res = ops_rightsize.rs_db.read_vm(conn, vc_uuid, vm_key)
+                        return res.get("row") if res and res.get("present") else None
+                    finally:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                try:
+                    model = ops_resize.build_form_model(
+                        val_q,
+                        read_raw_vm_fn=_read_raw_vm,
+                        now_ts=time.time(),
+                        hide_choices=hide_choices,
+                        live_doc=live_doc,
+                        policy=cfg.vm_resize_policy,
+                        allowed_vcs_cf=allowed_vcs_cf,
+                        zone=getattr(cfg, "tz_name", "Europe/Berlin") or "Europe/Berlin",
+                    )
+                except Exception:
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", "Could not read right-sizing results from the report database."))
+                return self._send(200, model, "application/json", cache="no-store")
             if path == "/api/ops/rightsize":
                 if not getattr(cfg, "operations", True):
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
@@ -11348,6 +11780,23 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     live_doc=live_doc,
                     exclude_vms=exclude_vms,
                 )
+                doc["resize"] = {"enabled": False}
+                if ops_resize is not None and doc.get("state") == "ok" and rs_reader.connect is not None and "vm_resize" in portal.actions:
+                    rz_act = portal.actions["vm_resize"]
+                    if template_allowed(cfg, cn, rz_act):
+                        try:
+                            rz_tid, rz_off = portal.state("vm_resize", rz_act)
+                        except Exception:
+                            rz_tid, rz_off = None, "error"
+                        if rz_tid is not None and not rz_off:
+                            allowed_cf = {k.casefold() for k in allowed_vcs} if collector is not None else None
+                            ops_resize.annotate_rightsize_doc(doc, cfg.vm_resize_policy, allowed_cf)
+                            doc["resize"] = {
+                                "enabled": True,
+                                "max": int(cfg.vm_resize_policy.get("max_vms") or 10),
+                                "url": cfg.path + "ops/resize",
+                                "partners_configured": bool(cfg.vm_resize_policy.get("partner_groups")),
+                            }
                 return self._send(200, doc, "application/json", cache="no-store")
             if path == "/api/ops/groups":                 # 1.159.0: the dashboard groups - word rules + the shared page groups
                 if not getattr(cfg, "operations", True) or ops_group_store is None:
@@ -12644,6 +13093,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_ops_hide = path == "/api/ops/hide"
             m_ops_pins = path == "/api/ops/pins"                # 1.194.0: team-shared VI & NetApp pins (Pin right)
             m_ops_sources = path == "/api/ops/sources"          # 1.198.0: portal-added sources (Sources right)
+            m_ops_resize = path == "/api/ops/resize"            # 1.208.0: VM resize request / restore launch
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
@@ -12663,7 +13113,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
             m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
             replan = path == "/api/approvals/replan"
-            if not replan and not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_ops_hide and not m_ops_sources and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
+            if not replan and not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_ops_hide and not m_ops_sources and not m_ops_resize and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -12686,15 +13136,95 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(413, ops_hide.HideError(6).answer if m_ops_hide else {"error": "Too long."})
             try:
                 body = json.loads(self.rfile.read(n).decode("utf-8") or "{}",
-                                  object_pairs_hook=portal_access.unique if m_ops_hide or replan else None)
+                                  object_pairs_hook=portal_access.unique if m_ops_hide or replan or m_ops_resize else None)
             except (ValueError, UnicodeDecodeError, RecursionError):        # Codex #19: nested too deep is "not JSON" too
                 if replan:
                     return self._send(400, {"error": "SA-DISK-08: Invalid request - refresh Approvals."})
+                if m_ops_resize:
+                    return self._send(400, ops_resize.error_body("SA-RESIZE-43", "Invalid or duplicate JSON key.") if ops_resize is not None else {"error": "Not JSON."})
                 return self._send(400, ops_hide.HideError(2).answer if m_ops_hide else {"error": "Not JSON."})
             if not isinstance(body, dict):
                 if replan:
                     return self._send(400, {"error": "SA-DISK-08: Invalid request - refresh Approvals."})
+                if m_ops_resize:
+                    return self._send(400, ops_resize.error_body("SA-RESIZE-43", "Request must be a JSON object.") if ops_resize is not None else {"error": "Not a JSON object."})
                 return self._send(400, ops_hide.HideError(2).answer if m_ops_hide else {"error": "Not a JSON object."})
+            if m_ops_resize:
+                if not getattr(cfg, "operations", True):
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if ops_resize is None:
+                    return self._send(503, {"error": "SA-RESIZE-42: VM resize module unavailable."})
+                portal.refresh()
+                rz_action = portal.actions.get("vm_resize")
+                if not rz_action:
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", "Action vm_resize is not configured on this portal."))
+                if not template_allowed(cfg, cn, rz_action):
+                    return self._send(403, ops_resize.error_body("SA-RESIZE-41", run_refusal(cfg, cn)))
+                rz_tid, rz_off = portal.state("vm_resize", rz_action)
+                if rz_tid is None or rz_off:
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", rz_off or "VM - resize (approved) is not ready in AAP."))
+                confirmation = None
+                if "confirmation" in body:
+                    confirmation = body.pop("confirmation")
+                    if not isinstance(confirmation, str):
+                        return self._send(400, ops_resize.error_body("SA-RESIZE-43", "Invalid confirmation token."))
+                if "restore_job" not in body and (rs_reader is None or rs_reader.connect is None):
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", "Report database is not configured."))
+                live_doc = None
+                if "restore_job" not in body:
+                    try:
+                        if wall is not None or nal is not None:
+                            live_doc = _build_ops_doc(cn, observe=False)
+                    except Exception:
+                        live_doc = None
+                hide_choices = hide_store.read() if hide_store is not None else None
+                collector = getattr(wall, "collector", None)
+                allowed_vcs_cf = None
+                if collector is not None and ops_vm_history is not None:
+                    avcs, _, _ = ops_vm_history.configured_vcenters(collector.view(), cfg)
+                    allowed_vcs_cf = {k.casefold() for k in avcs}
+
+                def _read_raw_vm_post(vc_uuid, vm_key):
+                    conn = rs_reader.connect()
+                    try:
+                        res = ops_rightsize.rs_db.read_vm(conn, vc_uuid, vm_key)
+                        return res.get("row") if res and res.get("present") else None
+                    finally:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+
+                def _restore_model_post(rj_id):
+                    return ops_resize.build_restore_model(
+                        rj_id,
+                        fetch_job_fn=lambda jid: portal.aap.call("GET", "jobs/%d/" % int(jid)),
+                        fetch_wf_fn=lambda wid: portal.aap.call("GET", "workflow_jobs/%d/" % int(wid)),
+                        fetch_nodes_fn=lambda wid: portal.aap.call("GET", "workflow_jobs/%d/workflow_nodes/?page_size=200" % int(wid)),
+                        visible_wf_fn=lambda wid: bool(portal.visible(cn, int(wid))),
+                        workflow_name=cfg.vm_resize_policy["workflow_name"],
+                        max_vms=cfg.vm_resize_policy["max_vms"],
+                    )
+
+                try:
+                    pcode, req_json, meta = ops_resize.build_launch_payload(
+                        body,
+                        read_raw_vm_fn=_read_raw_vm_post,
+                        restore_model_fn=_restore_model_post,
+                        now_ts=time.time(),
+                        hide_choices=hide_choices,
+                        live_doc=live_doc,
+                        policy=cfg.vm_resize_policy,
+                        allowed_vcs_cf=allowed_vcs_cf,
+                        zone=getattr(cfg, "tz_name", "Europe/Berlin") or "Europe/Berlin",
+                    )
+                except Exception:
+                    return self._send(503, ops_resize.error_body("SA-RESIZE-42", "Could not validate right-sizing rows."))
+                if pcode != 200 or req_json is None:
+                    return self._send(pcode, meta)
+                code, out = portal.launch(cn, self._ip(), "vm_resize", {"vm_resize_request": req_json},
+                                          confirmation=confirmation, resize_meta=meta)
+                return self._send(code, out)
             if m_ops_hide:
                 if not cfg.operations:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})

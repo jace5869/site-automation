@@ -289,8 +289,8 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 ## 8. Right-sizing
 
-1. The saved **VM - right-sizing report** compares CPU and memory allocations with use. The lists and sizing totals exclude hidden and ignored VMs. Nothing here resizes a VM.
-2. In any view, open a VM row for limits, source and days. Click **Check host [name]** when offered to open the host on **VMware**. Aria Operations fills in days the vCenter collector missed. **History** tells **Collector + Aria**, **vCenter averages** and **No history** apart.
+1. The saved **VM - right-sizing report** compares CPU and memory with use. Lists and totals exclude hidden and ignored VMs.
+2. Open a row for limits, source and days. Click **Check host [name]** to open its host on **VMware**. **History** shows **Collector + Aria**, **vCenter averages** or **No history**.
 3. Click **Lanes**. Expand **How it decides** to see how VMs enter each lane.
 
 | Lane | Meaning | Next step |
@@ -304,10 +304,18 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 ### Compare and refresh
 
-1. Hover over a **Map** dot for CPU and active memory p95. Click to clear list filters and open the VM. Enter or Space opens a focused dot or row. **Show N more of N** in **Lanes** and **Show N more** in **Map** reveal up to 30 more rows.
-2. In **Table**, click an arrow heading to sort or a cluster name to fold its rows. After 12 rows, click **Show N more in [cluster]**.
-3. Use **Copy ticket text** for one VM. For several VMs, tick their rows (ticks stay when you change filters) and click **Copy as ticket text**. **Untick all** clears the ticks. If copying fails, use **Copy ticket text manually**.
-4. **Stale** means the results are more than 36 hours old. To update them, run the full **VM - right-sizing report** with a **Report database** credential. A limited run, or VMs without an identifier, keep the earlier results. **Refresh** or **Check again** reads the database again.
+1. Hover a **Map** dot for p95 values. Click to open the VM. Enter or Space opens a focused dot or row. **Show N more of N** (**Lanes**) and **Show N more** (**Map**) show 30 more rows.
+2. In **Table**, sort with arrow headings or fold a cluster. **Show N more in [cluster]** expands past 12 rows.
+3. Use **Copy ticket text** for one VM, or tick rows and click **Copy as ticket text**. **Untick all** clears ticks. If copying fails, use **Copy ticket text manually**.
+4. **Stale** means over 36 hours old. Rerun the full **VM - right-sizing report** with **Report database** to update. **Refresh** or **Check again** rereads the database.
+
+### Request a resize
+
+1. Tick up to 10 VMs and click **Request resize ›**.
+2. Adjust CPU or memory using pick lists; leave off extras.
+3. Enter a plain reason and click **Check and request approval**.
+4. Approval expires after 24 hours; changes run immediately after approval.
+5. On finished changed VMs, click **Put the old size back ›**.
 
 ## 9. Pins
 

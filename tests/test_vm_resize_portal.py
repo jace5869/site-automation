@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Server-side unit and HTTP tests for 1.208.0 VM resize portal integration."""
+import datetime as dt
+import html
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (
+    ROOT / "plugins" / "module_utils",
+    ROOT / "plugins" / "filter",
+    ROOT / "roles" / "vmware_vm" / "module_utils",
+    ROOT / "roles" / "site_portal_stack" / "files",
+    ROOT / "tests",
+):
+    sys.path.insert(0, str(p))
+
+import ops_resize  # noqa: E402
+import site_portal as sp  # noqa: E402
+import site_vm_rightsize_db as rs_db  # noqa: E402
+import site_vm_resize as job_resize  # noqa: E402
+import vmware_rightsize_filters as rs_filters  # noqa: E402
+from test_vm_rightsize_tab import SqliteRightsizeConn, _make_vm  # noqa: E402
+
+VC_A = "11111111-1111-4111-8111-111111111111"
+VC_B = "22222222-2222-4222-8222-222222222222"
+RUN_ID = "33333333-3333-4333-8333-333333333333"
+VM_1 = "aaaa1111-1111-4111-8111-111111111111"
+VM_2 = "aaaa2222-2222-4222-8222-222222222222"
+VM_3 = "aaaa3333-3333-4333-8333-333333333333"
+VM_4 = "aaaa4444-4444-4444-8444-444444444444"
+ADMIN_CN = "ADMIN.ALICE.A.9999000001"
+RUNNER_CN = "RUNNER.BOB.B.9999000002"
+VIEWER_CN = "VIEWER.CAROL.C.9999000003"
+PROXY_SECRET = "test-secret"
+
+
+def _policy(**over):
+    pol = ops_resize.policy_from_env({})
+    pol.update(over)
+    return pol
+
+
+def _rec(name="app01", vc_uuid=VC_A, vm_uuid=VM_1, run_id=RUN_ID, **over):
+    now_utc = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=2)
+    base = {
+        "vc_uuid": vc_uuid,
+        "vm_key": vm_uuid,
+        "vm_uuid": vm_uuid,
+        "vm_moref": "vm-101",
+        "vcenter": "sitea-vc01.corp.example.mil",
+        "cluster": "cl-a",
+        "name": name,
+        "guest_os": "Red Hat Enterprise Linux 9 (64-bit)",
+        "windows": 0,
+        "next_step": "back",
+        "limited": 0,
+        "taken_back": 0,
+        "cpus_now": 8,
+        "cpus_suggested": 4,
+        "cpus_held": None,
+        "mem_gb_now": 32.0,
+        "mem_gb_suggested": 16.0,
+        "mem_gb_held": None,
+        "cpu_limit_mhz": None,
+        "cpu_hot_add": 1,
+        "mem_hot_add": 1,
+        "check_guest": 0,
+        "run_id": run_id,
+        "run_at": now_utc,
+    }
+    base.update(over)
+    return base
+
+
+class PureOpsResizeTests(unittest.TestCase):
+    def test_codes_40_to_59_all_defined(self):
+        for n in range(40, 60):
+            code = "SA-RESIZE-%02d" % n
+            self.assertIn(code, ops_resize.CODE_TEXT, code)
+            self.assertTrue(ops_resize.CODE_TEXT[code].strip())
+        for n in range(1, 40):
+            code = "SA-RESIZE-%02d" % n
+            self.assertIn(code, ops_resize.JOB_CODE_FIX, code)
+
+    def test_reason_validation(self):
+        ok, err = ops_resize.check_reason("Give back unused capacity")
+        self.assertEqual((ok, err), ("Give back unused capacity", None))
+        for bad in ("", "abcd", "x" * 201, "hi\nthere", "hi\x00there", "bad {{ x }}", "bad {% if 1 %}", "bad {# c #}",
+                    "bad \uff5b\uff5b x", "bad \u200b{\u200b{ x", "end }}", 123, None):
+            val, err = ops_resize.check_reason(bad)
+            self.assertIsNone(val, repr(bad))
+            self.assertEqual(err[0], "SA-RESIZE-44", repr(bad))
+
+    def test_parse_query_strict(self):
+        kind, val, err = ops_resize.parse_query("ids=%s:%s,%s:%s" % (VC_A, VM_1, VC_A, VM_2))
+        self.assertEqual((kind, err, len(val)), ("ids", None, 2))
+        kind, val, err = ops_resize.parse_query("restore=142")
+        self.assertEqual((kind, val, err), ("restore", 142, None))
+        for bad in ("", "ids=", "ids=a&ids=b", "restore=0", "restore=abc", "restore=12&ids=a",
+                    "foo=bar", "ids=a\x00b", "ids=" + ",".join("id%d" % i for i in range(51))):
+            k, v, e = ops_resize.parse_query(bad)
+            self.assertIsNotNone(e, bad)
+            self.assertIn(e[1]["code"], ("SA-RESIZE-43", "SA-RESIZE-45"), bad)
+
+    def test_options_and_rule_h(self):
+        # Cut 8 -> 4 vCPU, floor 2
+        opts = ops_resize.cpu_options(8, 4, None, 2)
+        self.assertEqual(opts, [4, 5, 6, 7, 8])
+        # Large cut 64 -> 32 capped at 12 options and keeps now + sug
+        opts64 = ops_resize.cpu_options(64, 32, None, 2)
+        self.assertLessEqual(len(opts64), 12)
+        self.assertIn(32, opts64)
+        self.assertIn(64, opts64)
+        # Grow 4 -> 8
+        self.assertEqual(ops_resize.cpu_options(4, 8, None, 2), [4, 5, 6, 7, 8])
+        # Held locks to [now]
+        self.assertEqual(ops_resize.cpu_options(8, 4, 4, 2), [8])
+        # Memory cut 32 GB -> 16 GB, floor 4 GB (Windows)
+        mopts = ops_resize.mem_options_mb(32768, 16384, None, 4.0)
+        self.assertLessEqual(len(mopts), 12)
+        self.assertIn(16384, mopts)
+        self.assertIn(32768, mopts)
+        self.assertTrue(all(x % 1024 == 0 for x in mopts))
+        # Windows floor blocks 2 GB cut
+        mwin = ops_resize.mem_options_mb(6144, 4096, None, 4.0)
+        self.assertNotIn(2048, mwin)
+        self.assertIn(4096, mwin)
+        self.assertIn(6144, mwin)
+        # Validate target sizes
+        pol = _policy()
+        r = _rec()
+        self.assertTrue(ops_resize.validate_target_size(r, 4, 16384, pol)[0])
+        self.assertTrue(ops_resize.validate_target_size(r, 8, 16384, pol)[0])  # one resource unchanged OK
+        self.assertFalse(ops_resize.validate_target_size(r, 8, 32768, pol)[0])  # both unchanged
+        self.assertFalse(ops_resize.validate_target_size(r, True, 16384, pol)[0])  # bool != int
+        self.assertFalse(ops_resize.validate_target_size(r, 12, 32768, pol)[0])  # wrong direction
+        self.assertFalse(ops_resize.validate_target_size(r, 2, 32768, pol)[0])  # cut > half
+        self.assertFalse(ops_resize.validate_target_size(r, 8, 16896, pol)[0])  # not whole GB
+        self.assertFalse(ops_resize.validate_target_size(_rec(cpus_held=4), 4, 32768, pol)[0])  # held
+        # Windows mem floor
+        rw = _rec(windows=1, cpus_now=4, cpus_suggested=4, mem_gb_now=6.0, mem_gb_suggested=4.0)
+        self.assertFalse(ops_resize.validate_target_size(rw, 4, 3072, pol)[0])
+        self.assertTrue(ops_resize.validate_target_size(rw, 4, 4096, pol)[0])
+
+    def test_mode_preview(self):
+        self.assertEqual(ops_resize.mode_preview(4, 16384, 8, 16384, "Powered On", True, False)["kind"], "live")
+        self.assertEqual(ops_resize.mode_preview(4, 16384, 8, 16384, "poweredOn", False, True)["kind"], "shutdown")
+        self.assertEqual(ops_resize.mode_preview(8, 32768, 4, 32768, "Powered On", True, True)["kind"], "shutdown")
+        self.assertEqual(ops_resize.mode_preview(8, 32768, 4, 32768, "Powered Off", False, False)["kind"], "offline")
+        self.assertEqual(ops_resize.mode_preview(4, 16384, 8, 16384, "poweredOn", None, True)["kind"], "check")
+        self.assertEqual(ops_resize.mode_preview(4, 16384, 8, 16384, "", True, True)["kind"], "check")
+        self.assertEqual(ops_resize.mode_preview(4, 16384, 8, 16384, "Unknown", True, True)["kind"], "check")
+
+    def test_eligibility_refusals(self):
+        now_ts = time.time()
+        pol = _policy(protected=["guard*"], exclude=["excl-*"], partner_groups=[["app01", "app02"]])
+        # Valid
+        ok, code, _, _, opts = ops_resize.check_row_eligibility(_rec(), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})
+        self.assertTrue(ok)
+        self.assertEqual(code, "")
+        self.assertEqual(opts["default_cpu"], 4)
+        # 47: bad UUID / run_id
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(run_id="bad"), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-47")
+        # 52: vCenter not allowed
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(vc_uuid=VC_B), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-52")
+        # 48: hidden / ignored
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(), now_ts=now_ts, hide_mode="hide", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-48")
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(), now_ts=now_ts, hide_mode="ignore", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-48")
+        # 49: protected / excluded / appliance
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(name="guard01"), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-49")
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(name="excl-01"), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-49")
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(name="vcsa01.corp.example.mil"), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-49")
+        # 50: bad lane / limited / taken_back
+        for bad_kw in ({"next_step": "check"}, {"next_step": "held"}, {"next_step": "wait"}, {"next_step": "none"},
+                       {"limited": 1}, {"taken_back": 1}):
+            self.assertEqual(ops_resize.check_row_eligibility(_rec(**bad_kw), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-50", bad_kw)
+        # 51: older than 36h or future
+        old = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(hours=37)
+        fut = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(hours=2)
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(run_at=old), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-51")
+        self.assertEqual(ops_resize.check_row_eligibility(_rec(run_at=fut), now_ts=now_ts, hide_mode="", policy=pol, allowed_vcs_cf={VC_A})[1], "SA-RESIZE-51")
+
+    def test_partner_conflict_in_form_and_payload(self):
+        r1 = _rec("app01", vm_uuid=VM_1)
+        r2 = _rec("app02", vm_uuid=VM_2)
+        rows = {VM_1: r1, VM_2: r2}
+        pol = _policy(partner_groups=[["app01", "app02"]])
+        model = ops_resize.build_form_model(
+            ["%s:%s" % (VC_A, VM_1), "%s:%s" % (VC_A, VM_2)],
+            read_raw_vm_fn=lambda vc, k: rows.get(k),
+            now_ts=time.time(), hide_choices={}, live_doc={}, policy=pol, allowed_vcs_cf={VC_A},
+        )
+        self.assertEqual(len(model["vms"]), 1)
+        self.assertEqual(len(model["refused"]), 1)
+        self.assertEqual(model["refused"][0]["code"], "SA-RESIZE-53")
+        self.assertFalse(model["partner_warning"])
+
+        code, req_json, err = ops_resize.build_launch_payload(
+            {"reason": "Partner test run", "vms": [
+                {"id": "%s:%s" % (VC_A, VM_1), "new_cpu": 4, "new_memory_mb": 16384},
+                {"id": "%s:%s" % (VC_A, VM_2), "new_cpu": 4, "new_memory_mb": 16384},
+            ]},
+            read_raw_vm_fn=lambda vc, k: rows.get(k),
+            restore_model_fn=lambda _: (404, {}),
+            now_ts=time.time(), hide_choices={}, live_doc={}, policy=pol, allowed_vcs_cf={VC_A},
+        )
+        self.assertEqual((code, req_json, err["code"]), (409, None, "SA-RESIZE-53"))
+
+    def test_log_line_parser_skips_junk_and_caps(self):
+        good = {
+            "vc_uuid": VC_A, "vm_uuid": VM_1, "name": "app01<script>", "vcenter": "vc-a",
+            "old_cpu": 8, "old_memory_mb": 32768, "new_cpu": 4, "new_memory_mb": 16384,
+            "final_cpu": 4, "final_memory_mb": 16384, "mode": "shutdown",
+            "outcome": "changed", "code": "", "why": "ok\nline2", "minutes": 2.5,
+        }
+        dup = '{"vc_uuid":"%s","vm_uuid":"%s","outcome":"changed","outcome":"failed"}' % (VC_A, VM_2)
+        lines = [
+            "TASK [something]",
+            "SA-RESIZE-RESULT not-json",
+            "SA-RESIZE-RESULT " + dup,
+            "SA-RESIZE-RESULT " + json.dumps(dict(good, vc_uuid="bad")),
+            "SA-RESIZE-RESULT " + json.dumps(dict(good, old_cpu=True)),
+            "SA-RESIZE-RESULT " + json.dumps(dict(good, outcome="bogus")),
+            "SA-RESIZE-RESULT " + json.dumps(good),
+            "SA-RESIZE-RESULT " + ("x" * 5000),
+            "prefix SA-RESIZE-RESULT " + json.dumps(dict(good, vm_uuid=VM_2, outcome="skipped", code="SA-RESIZE-26", why="drifted")),
+        ]
+        parsed = ops_resize.parse_result_log_lines(lines)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["outcome"], "changed")
+        self.assertEqual(parsed[0]["why"], "ok line2")
+        self.assertEqual(parsed[1]["code"], "SA-RESIZE-26")
+        self.assertIn("fresh plan", parsed[1]["fix"])
+
+
+class FakeAAP:
+    def __init__(self):
+        self.ready = ""
+        self.user = "portal-svc"
+        self.api = Mock(base="api/controller/v2/")
+        self.ids = {}
+        self.launches = []
+        self.jobs = {}
+        self.wfs = {}
+        self.nodes = {}
+        self.events = {}
+        self.wf_template_id = 55
+        self.ignore_extra_vars = False
+        self.cancelled = []
+
+    def discover(self, builtins):
+        return {"actions": {}, "error": "", "notes": []}
+
+    def _relative(self, nxt):
+        return nxt or ""
+
+    def call(self, method, path, body=None, **kw):
+        if method == "GET" and path.startswith("workflow_job_templates/"):
+            if "/workflow_nodes/" in path:
+                return 200, {"results": [], "next": None}
+            if path.endswith("/launch/"):
+                return 200, {"ask_variables_on_launch": False, "survey_enabled": True}
+            if path.endswith("/survey_spec/"):
+                return 200, {"spec": [{"variable": "vm_resize_request"}, {"variable": "portal_requested_by"}]}
+            if "name=" in path:
+                return 200, {"results": [{"id": self.wf_template_id, "name": "VM - resize (approved)", "survey_enabled": True}]}
+            if path == "workflow_job_templates/%d/" % self.wf_template_id:
+                return 200, {"id": self.wf_template_id, "name": "VM - resize (approved)", "inventory": None, "survey_enabled": True}
+        if method == "POST" and path == "workflow_job_templates/%d/launch/" % self.wf_template_id:
+            self.launches.append(body)
+            jid = 500 + len(self.launches)
+            ignored = {"vm_resize_request": "ignored"} if self.ignore_extra_vars else {}
+            return 201, {"workflow_job": jid, "id": jid, "ignored_fields": ignored}
+        if method == "POST" and path.endswith("/cancel/"):
+            self.cancelled.append(path)
+            return 202, {}
+        if method == "GET" and path.startswith("unified_jobs/?id="):
+            jid = int(path.split("id=")[1])
+            row = self.wfs.get(jid) or self.jobs.get(jid)
+            return 200, {"results": [row] if row else []}
+        if method == "GET" and path.startswith("workflow_jobs/") and "/workflow_nodes/" in path:
+            wid = int(path.split("/")[1])
+            return 200, self.nodes.get(wid, {"results": [], "next": None})
+        if method == "GET" and path.startswith("workflow_jobs/"):
+            wid = int(path.split("/")[1])
+            return (200, self.wfs[wid]) if wid in self.wfs else (404, {})
+        if method == "GET" and path.startswith("jobs/") and "/job_events/" in path:
+            jid = int(path.split("/")[1])
+            return 200, {"results": self.events.get(jid, []), "next": None, "count": len(self.events.get(jid, []))}
+        if method == "GET" and path.startswith("jobs/") and "/job_host_summaries/" in path:
+            return 200, {"results": [], "next": None, "count": 0}
+        if method == "GET" and path.startswith("jobs/"):
+            jid = int(path.split("/")[1])
+            return (200, self.jobs[jid]) if jid in self.jobs else (404, {})
+        return 404, {}
+
+    def _paged(self, path, pages_max=None):
+        code, data = self.call("GET", path)
+        return (data.get("results") or [], "") if code == 200 else ([], "err")
+
+    def resolve(self, actions):
+        out = {}
+        for k, a in actions.items():
+            if k == "vm_resize":
+                out[k] = (self.wf_template_id, "")
+                self.ids[k] = (self.wf_template_id, "")
+            else:
+                out[k] = (None, "not mocked")
+        return out
+
+
+class PortalResizeHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rz-http-", dir=os.environ.get("TMPDIR"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.raw = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(self.raw.close)
+        self._seed_vms([
+            _make_vm("app01", vc_uuid=VC_A, vm_uuid=VM_1, cpu_p95=10, mem_p95=15, collector_days=40),
+            _make_vm("app02", vc_uuid=VC_A, vm_uuid=VM_2, cpu_p95=10, mem_p95=15, collector_days=40),
+            _make_vm("lim01", vc_uuid=VC_A, vm_uuid=VM_3, cpu_p95=45, mem_p95=50, cpu_limit_mhz=3000, collector_days=40),
+        ], run_id=RUN_ID)
+        self.aap = FakeAAP()
+        self._build_server()
+
+    def _seed_vms(self, vms, run_id=RUN_ID, age_hours=1):
+        c = SqliteRightsizeConn(self.raw)
+        rs_db.schema(c, create=True)
+        ts = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=age_hours)
+        rs_db.write_results(c, rs_filters.vm_rightsize(vms),
+                            [{"name": "sitea-vc01.corp.example.mil", "ok": True}],
+                            ts, vc_uuids={"sitea-vc01.corp.example.mil": VC_A}, run_id=run_id)
+
+    def _build_server(self, env_extra=None, with_db=True):
+        import yaml
+        act_path = os.path.join(self.tmp, "actions.json")
+        if not os.path.isfile(act_path):
+            with open(ROOT / "roles" / "site_portal_stack" / "files" / "actions.yml", encoding="utf-8") as fh:
+                actions_doc = yaml.safe_load(fh)
+            with open(act_path, "w", encoding="utf-8") as fh:
+                json.dump(actions_doc, fh)
+        env = {
+            "PORTAL_DATA": self.tmp, "PORTAL_REPORTS": self.tmp, "PORTAL_ACTIONS": act_path,
+            "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "tok",
+            "PORTAL_PATH": "/portal/", "PORTAL_WALL": "1", "PORTAL_OPERATIONS": "1",
+            "PORTAL_NETAPP": "0", "PORTAL_AD": "0", "PORTAL_SITE_MAP": "0",
+            "PORTAL_READERS": json.dumps([ADMIN_CN, RUNNER_CN, VIEWER_CN]),
+            "PORTAL_REQUESTERS": json.dumps([RUNNER_CN]),
+            "PORTAL_ADMINS": json.dumps([ADMIN_CN]),
+            "PORTAL_LAUNCHES_PER_HOUR": "2",
+            "PORTAL_PROXY_SECRET": PROXY_SECRET,
+            "PORTAL_TIME_ZONE": "Europe/Berlin",
+            "PORTAL_VM_RESIZE_PARTNER_GROUPS": json.dumps([["app01", "app02"]]),
+        }
+        if env_extra:
+            env.update(env_extra)
+        self.cfg = sp.Config(env)
+        self.portal = sp.Portal(self.cfg, aap=self.aap, log=sp.Log(os.path.join(self.tmp, "audit.jsonl")), cache_catalog=False, start_ad=False)
+        wall = Mock(spec=["collector", "lock"], lock=threading.Lock())
+        wall.collector.view.return_value = {"sources": {"vcenter:sitea-vc01.corp.example.mil": {"vc_uuid": VC_A}}}
+        static_dir = str(ROOT / "roles" / "site_portal_stack" / "files" / "static")
+        self.handler = sp.make_handler(
+            self.cfg, self.portal, static_dir, wall=wall,
+            rightsize_db=(lambda: SqliteRightsizeConn(self.raw)) if with_db else None,
+        )
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.base = "http://127.0.0.1:%d" % srv.server_address[1]
+
+    def _req(self, method, path, cn, body=None, raw_body=None, token=None):
+        host = self.base.split("://", 1)[1]
+        headers = {
+            "Host": host,
+            "Origin": "https://" + host,
+            "X-SSL-Client-Verify": "SUCCESS",
+            "X-SSL-Client-S-DN": "CN=" + cn,
+            "X-Portal-Proxy-Secret": PROXY_SECRET,
+        }
+        data = None
+        if method == "POST":
+            headers["Content-Type"] = "application/json"
+            headers["X-Portal-Token"] = self.portal.token(cn) if token is None else token
+            data = raw_body if raw_body is not None else json.dumps(body or {}).encode("utf-8")
+        req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8")
+
+    def test_rightsize_button_gating_and_ops_off(self):
+        # Runner sees resize.enabled = True
+        st, txt = self._req("GET", "/api/ops/rightsize", RUNNER_CN)
+        self.assertEqual(st, 200)
+        doc = json.loads(txt)
+        self.assertTrue(doc["resize"]["enabled"])
+        self.assertEqual(doc["resize"]["max"], 10)
+        # Viewer does NOT see resize enabled
+        st, txt = self._req("GET", "/api/ops/rightsize", VIEWER_CN)
+        self.assertFalse(json.loads(txt)["resize"]["enabled"])
+        # Viewer refused on GET /api/ops/resize
+        st, txt = self._req("GET", "/api/ops/resize?ids=%s:%s" % (VC_A, VM_1), VIEWER_CN)
+        self.assertEqual(st, 403)
+        self.assertEqual(json.loads(txt)["code"], "SA-RESIZE-41")
+        # Generic /actions/vm_resize has NO raw JSON field, shows link to Right-sizing
+        st, page = self._req("GET", "/actions/vm_resize", RUNNER_CN)
+        self.assertEqual(st, 200)
+        self.assertIn("Start this from VI &amp; NetApp", page)
+        self.assertIn("/portal/ops#rightsize", page)
+        self.assertNotIn("<textarea", page)
+        self.assertNotIn('name="vm_resize_request"', page)
+        # Direct portal.launch refused SA-RESIZE-40
+        code, out = self.portal.launch(RUNNER_CN, "192.0.2.1", "vm_resize", {"vm_resize_request": "{}"})
+        self.assertEqual((code, out["code"]), (403, "SA-RESIZE-40"))
+        # No report DB -> resize disabled
+        self._build_server(with_db=False)
+        st, txt = self._req("GET", "/api/ops/rightsize", RUNNER_CN)
+        self.assertFalse(json.loads(txt)["resize"]["enabled"])
+        # portal_operations: false -> 404
+        self._build_server(env_extra={"PORTAL_OPERATIONS": "0"})
+        self.assertEqual(self._req("GET", "/api/ops/resize?ids=%s:%s" % (VC_A, VM_1), RUNNER_CN)[0], 404)
+        self.assertEqual(self._req("GET", "/ops/resize", RUNNER_CN)[0], 404)
+        self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, body={})[0], 404)
+
+    def test_launch_contract_csrf_dup_keys_rate_limit_and_forged_inputs(self):
+        # CSRF bad token
+        self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, body={}, token="wrong")[0], 403)
+        # Duplicate JSON key rejected SA-RESIZE-43
+        dup = b'{"reason":"Valid reason","reason":"Evil reason","vms":[]}'
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, raw_body=dup)
+        self.assertEqual((st, json.loads(txt)["code"]), (400, "SA-RESIZE-43"))
+        # Body too large -> 413
+        big = b'{"reason":"' + (b"a" * (sp.BODY_MAX + 100)) + b'","vms":[]}'
+        self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, raw_body=big)[0], 413)
+        # Forged boolean / extra key rejected SA-RESIZE-43
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, body={
+            "reason": "Test resize", "vms": [{"id": "%s:%s" % (VC_A, VM_1), "new_cpu": True, "new_memory_mb": 16384}]
+        })
+        self.assertEqual((st, json.loads(txt)["code"]), (400, "SA-RESIZE-43"))
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, body={
+            "reason": "Test resize", "vms": [{"id": "%s:%s" % (VC_A, VM_1), "new_cpu": 4, "new_memory_mb": 16384, "run_id": RUN_ID}]
+        })
+        self.assertEqual((st, json.loads(txt)["code"]), (400, "SA-RESIZE-43"))
+        # Valid launch matches job-side site_vm_resize.request() contract!
+        payload = {"reason": "Give back unused capacity", "vms": [{"id": "%s:%s" % (VC_A, VM_1), "new_cpu": 4, "new_memory_mb": 16384}]}
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)
+        self.assertEqual(st, 201, txt)
+        out = json.loads(txt)
+        self.assertEqual(out["job_id"], 501)
+        sent_to_aap = self.aap.launches[0]["extra_vars"]
+        self.assertEqual(sent_to_aap["portal_requested_by"], RUNNER_CN)
+        parsed = job_resize.request(sent_to_aap["vm_resize_request"], 10)
+        self.assertEqual(parsed, {
+            "version": 1, "reason": "Give back unused capacity", "restore_job": None,
+            "vms": [{"vc_uuid": VC_A, "vm_uuid": VM_1, "run_id": RUN_ID, "new_cpu": 4, "new_memory_mb": 16384}],
+        })
+        # Second launch OK, third hits hourly limit (PORTAL_LAUNCHES_PER_HOUR=2)
+        self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)[0], 201)
+        self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)[0], 429)
+
+    def test_ignored_extra_vars_cancels_workflow(self):
+        self.aap.ignore_extra_vars = True
+        payload = {"reason": "Test ignored check", "vms": [{"id": "%s:%s" % (VC_A, VM_1), "new_cpu": 4, "new_memory_mb": 16384}]}
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)
+        self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-42"))
+        self.assertTrue(self.aap.cancelled)
+
+    def _seed_resize_workflow(self, wf_id=700, check_id=701, apply_id=702, apply_status="successful",
+                              with_result=True, is_restore=False, wf_name="VM - resize (approved)", outcome="changed"):
+        self.portal.log.add({
+            "event": "launch", "user": RUNNER_CN, "ip": "192.0.2.1", "action": "vm_resize",
+            "aap": {"type": "workflow", "name": wf_name}, "job_id": wf_id, "kind": "workflow",
+            "template_key": "wf_55", "template_name": wf_name,
+            "controller": sp.portal_access.controller_id(self.cfg.aap_url),
+            "values": {"mode": "Resize VMs", "reason": "Trim app01", "vms": "app01", "count": 1},
+        })
+        plan = {
+            "version": 1, "workflow_job": str(wf_id), "check_job": str(check_id), "requested_by": RUNNER_CN,
+            "reason": "Trim app01", "when": "now_after_approval", "restore_job": 600 if is_restore else None,
+            "vms": [{
+                "vc_uuid": VC_A, "vm_uuid": VM_1, "run_id": RUN_ID, "name": "app01", "vcenter": "sitea-vc01",
+                "moid": "vm-101", "old_cpu": 8, "new_cpu": 4, "old_memory_mb": 32768, "new_memory_mb": 16384,
+                "mode": "shutdown", "mode_reason": "Size decreases.", "warnings": ["Has snapshot."],
+            }],
+            "refused": [{"vc_uuid": VC_A, "vm_uuid": VM_2, "name": "app02", "code": "SA-RESIZE-12", "why": "Fault tolerance configured."}],
+        }
+        res_art = {
+            "version": 1, "workflow_job": str(wf_id), "apply_job": str(apply_id),
+            "stopped": False, "stop_reason": "",
+            "results": [{
+                "vc_uuid": VC_A, "vm_uuid": VM_1, "name": "app01", "vcenter": "sitea-vc01",
+                "old_cpu": 8, "old_memory_mb": 32768, "new_cpu": 4, "new_memory_mb": 16384,
+                "final_cpu": 4 if outcome == "changed" else 8,
+                "final_memory_mb": 16384 if outcome == "changed" else 32768,
+                "mode": "shutdown", "outcome": outcome, "code": "SA-RESIZE-26" if outcome == "skipped" else "",
+                "why": "Drifted" if outcome == "skipped" else "", "minutes": 3.2,
+            }],
+        } if with_result else {}
+        self.aap.wfs[wf_id] = {
+            "id": wf_id, "type": "workflow_job", "name": wf_name, "status": apply_status, "failed": apply_status != "successful",
+            "summary_fields": {"workflow_job_template": {"id": 55, "name": wf_name}},
+        }
+        self.aap.nodes[wf_id] = {"next": None, "results": [
+            {"id": 1, "identifier": "check", "job": check_id, "summary_fields": {
+                "unified_job_template": {"name": "VM - resize - check", "unified_job_type": "job"},
+                "job": {"id": check_id, "type": "job", "status": "successful", "failed": False}}},
+            {"id": 2, "identifier": "approve", "job": check_id + 100, "summary_fields": {
+                "unified_job_template": {"name": "Resize exactly these VMs now?", "unified_job_type": "workflow_approval"},
+                "job": {"id": check_id + 100, "type": "workflow_approval", "status": "successful", "failed": False}}},
+            {"id": 3, "identifier": "apply", "job": apply_id, "summary_fields": {
+                "unified_job_template": {"name": "VM - resize - apply", "unified_job_type": "job"},
+                "job": {"id": apply_id, "type": "job", "status": apply_status, "failed": apply_status != "successful"}}},
+        ]}
+        self.aap.jobs[check_id] = {
+            "id": check_id, "type": "job", "status": "successful", "launch_type": "workflow",
+            "playbook": "playbooks/vm_resize_check.yml", "artifacts": {"vm_resize_plan": plan, "site_approval_summary": job_resize.summary(plan)},
+        }
+        self.aap.jobs[apply_id] = {
+            "id": apply_id, "type": "job", "status": apply_status, "launch_type": "workflow",
+            "playbook": "playbooks/vm_resize_apply.yml", "artifacts": {"vm_resize_result": res_art} if with_result else {},
+        }
+
+    def test_restore_get_post_and_job_page_states(self):
+        # 1. Valid completed resize workflow
+        self._seed_resize_workflow(700, 701, 702, apply_status="successful", with_result=True)
+        st, txt = self._req("GET", "/api/ops/resize?restore=702", RUNNER_CN)
+        self.assertEqual(st, 200, txt)
+        rm = json.loads(txt)
+        self.assertEqual(rm["mode"], "restore")
+        self.assertEqual(rm["vms"][0]["old_cpu"], 4)
+        self.assertEqual(rm["vms"][0]["default_cpu"], 8)
+        self.assertTrue(rm["vms"][0]["locked"])
+        # Restore POST builds contract JSON with swapped old sizes and original run_id
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, body={
+            "reason": "Restore app01 size", "restore_job": 702, "vms": [{"id": "%s:%s" % (VC_A, VM_1)}]
+        })
+        self.assertEqual(st, 201, txt)
+        req_obj = job_resize.request(self.aap.launches[-1]["extra_vars"]["vm_resize_request"], 10)
+        self.assertEqual(req_obj["restore_job"], 702)
+        self.assertEqual(req_obj["vms"][0]["new_cpu"], 8)
+        self.assertEqual(req_obj["vms"][0]["run_id"], RUN_ID)
+        # Job page shows plan, refused, result table and restore button
+        st, page = self._req("GET", "/jobs/700", RUNNER_CN)
+        self.assertEqual(st, 200)
+        self.assertIn("SA-RESIZE-12", page)
+        self.assertIn("Put the old size back", page)
+        self.assertNotIn("Run again with the same answers", page)
+
+        # 2. Cancelled apply job -> no saved result, no restore
+        self._seed_resize_workflow(710, 711, 712, apply_status="canceled", with_result=False)
+        self.aap.events[712] = [{"stdout": "SA-RESIZE-RESULT " + json.dumps({
+            "vc_uuid": VC_A, "vm_uuid": VM_1, "name": "app01", "vcenter": "vc-a",
+            "old_cpu": 8, "old_memory_mb": 32768, "new_cpu": 4, "new_memory_mb": 16384,
+            "final_cpu": 4, "final_memory_mb": 16384, "mode": "shutdown", "outcome": "changed",
+            "code": "", "why": "", "minutes": 1.0,
+        })}]
+        st, txt = self._req("GET", "/api/ops/resize?restore=712", RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-57"))
+        st, page = self._req("GET", "/jobs/710", RUNNER_CN)
+        self.assertIn("no saved result", page)
+        self.assertNotIn("Put the old size back \u203a", page)
+
+        # 3. Restore run cannot itself be restored
+        self._seed_resize_workflow(720, 721, 722, apply_status="successful", with_result=True, is_restore=True)
+        st, txt = self._req("GET", "/api/ops/resize?restore=722", RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-58"))
+        st, page = self._req("GET", "/jobs/720", RUNNER_CN)
+        self.assertIn("no further restore is offered", page)
+        self.assertNotIn("Put the old size back \u203a", page)
+
+        # 4. Wrong workflow name refused SA-RESIZE-56
+        self._seed_resize_workflow(730, 731, 732, wf_name="Other workflow")
+        st, txt = self._req("GET", "/api/ops/resize?restore=732", RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-56"))
+
+        # 5. Only skipped VM -> SA-RESIZE-59
+        self._seed_resize_workflow(740, 741, 742, outcome="skipped")
+        st, txt = self._req("GET", "/api/ops/resize?restore=742", RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (409, "SA-RESIZE-59"))
+
+        # 6. Running apply job renders live SA-RESIZE-RESULT log lines
+        self._seed_resize_workflow(750, 751, 752, apply_status="running", with_result=False)
+        self.aap.events[752] = [{"stdout": "SA-RESIZE-RESULT " + json.dumps({
+            "vc_uuid": VC_A, "vm_uuid": VM_1, "name": "app01", "vcenter": "vc-a",
+            "old_cpu": 8, "old_memory_mb": 32768, "new_cpu": 4, "new_memory_mb": 16384,
+            "final_cpu": 4, "final_memory_mb": 16384, "mode": "shutdown", "outcome": "changed",
+            "code": "", "why": "", "minutes": 1.1,
+        })}]
+        st, page = self._req("GET", "/jobs/750", RUNNER_CN)
+        self.assertIn("Finished VMs so far (from the job log)", page)
+        self.assertIn("app01", page)
+
+        # 7. Approvals site_approval_summary renders cleanly
+        plan_sum = self.aap.jobs[701]["artifacts"]["site_approval_summary"]
+        parsed_sum = sp.approval_summary(plan_sum)
+        self.assertIsNotNone(parsed_sum)
+        self.assertIn("Resize 1 VM(s) now after approval", parsed_sum["title"])
+        rendered = sp.plan_html(parsed_sum)
+        self.assertIn("app01", html.unescape(rendered))
+        self.assertIn("SA-RESIZE-12", html.unescape(rendered))
+
+
+if __name__ == "__main__":
+    unittest.main()

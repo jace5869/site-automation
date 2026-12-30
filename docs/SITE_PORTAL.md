@@ -481,6 +481,7 @@ replaces the file.
 | `fapolicyd_allow` | workflow 51 *fapolicyd - allow this* | `target`, `report_job`, `finding_id` (a `fapolicyd_deny` finding) | yes |
 | `disk_space_request` | job template *Disk - space request* | `target`, `report_job`, `finding_id` (a `disk_full` finding) | no |
 | `open_ticket` | job template *Site portal - open ticket* | `target`, `report_job`, `finding_id` (any finding) | no |
+| `vm_resize` | workflow 55 *VM - resize (approved)* | built from VI & NetApp › Right-sizing (`vm_resize_request`, no raw JSON form) | yes |
 
 - **Kinds of value:** `inventory_host` (a host of `portal_inventory`), `choice` (one of `values`) and `text` (`max`
   characters, and `pattern`: the whole value must match).

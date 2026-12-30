@@ -821,6 +821,7 @@
       - {src: ops_hide.py, dest: ops_hide.py}                              # 1.199.0: shared Hide and Ignore
       - {src: "{{ role_path }}/../vmware_vm/module_utils/site_vm_rightsize_db.py", dest: site_vm_rightsize_db.py}
       - {src: ops_rightsize.py, dest: ops_rightsize.py}
+      - {src: ops_resize.py, dest: ops_resize.py}
       - {src: ops_pins.py, dest: ops_pins.py}                              # 1.194.0: team-shared VI & NetApp pins (ops-pins.json)
       - {src: ops_vm_history.py, dest: ops_vm_history.py}                  # 1.207.0: live VM performance history (daily only)
       - {src: static/ops-common.css, dest: static/ops-common.css}
@@ -828,6 +829,8 @@
       - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
       - {src: static/vi-rightsize.js, dest: static/vi-rightsize.js}
       - {src: static/vi-rightsize.css, dest: static/vi-rightsize.css}
+      - {src: static/vm-resize.js, dest: static/vm-resize.js}
+      - {src: static/vm-resize.css, dest: static/vm-resize.css}
       - {src: static/vi-vm-history.js, dest: static/vi-vm-history.js}
       - {src: static/vi-vm-history.css, dest: static/vi-vm-history.css}
       # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
@@ -1597,6 +1600,15 @@
       PORTAL_VM_RIGHTSIZE_MEM_HIGH_PCT: "{{ vm_rightsize_mem_high_pct | default(90) | float | string }}"                                                # 1.207.0
       PORTAL_VM_RIGHTSIZE_READY_WARN_PCT: "{{ vm_rightsize_ready_warn_pct | default(5) | float | string }}"                                             # 1.207.0
       PORTAL_VM_RIGHTSIZE_TAKEN_MB: "{{ vm_rightsize_taken_mb | default(100) | float | string }}"                                                       # 1.207.0
+      PORTAL_VM_RIGHTSIZE_MIN_VCPUS: "{{ vm_rightsize_min_vcpus | default(2) | int | string }}"                                                         # 1.208.0
+      PORTAL_VM_RIGHTSIZE_MIN_VCPUS_WINDOWS: "{{ vm_rightsize_min_vcpus_windows | default(2) | int | string }}"                                         # 1.208.0
+      PORTAL_VM_RIGHTSIZE_MIN_MEM_GB: "{{ vm_rightsize_min_mem_gb | default(2) | float | string }}"                                                     # 1.208.0
+      PORTAL_VM_RIGHTSIZE_MIN_MEM_GB_WINDOWS: "{{ vm_rightsize_min_mem_gb_windows | default(4) | float | string }}"                                     # 1.208.0
+      PORTAL_VM_RESIZE_MAX: "{{ vm_resize_max | default(10) | int | string }}"                                                                          # 1.208.0
+      PORTAL_VM_RESIZE_PARTNER_GROUPS: "{{ vm_resize_partner_groups | default([], true) | to_json }}"                                                   # 1.208.0
+      PORTAL_VM_PROTECTED: "{{ vmware_protected_vms | default([], true) | to_json }}"                                                                   # 1.208.0
+      PORTAL_VM_RIGHTSIZE_EXCLUDE: "{{ vm_rightsize_exclude | default([], true) | to_json }}"                                                           # 1.208.0
+      PORTAL_VM_RESIZE_WORKFLOW: "{{ vm_resize_workflow_name | default('VM - resize (approved)', true) | string | trim }}"                              # 1.208.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"
       PORTAL_WALL_AUTH_RETRY_SECONDS: "{{ (portal_wall_auth_retry_minutes | int * 60) | string }}"
       PORTAL_WALL_FEEDBACK: "{{ '1' if portal_wall_feedback | bool else '0' }}"

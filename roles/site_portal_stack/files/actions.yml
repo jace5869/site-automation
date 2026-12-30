@@ -255,3 +255,12 @@ actions:
     fixes: false
     vars:
       demands_publish_id: {kind: text, label: Publish request, max: 19, pattern: "[1-9][0-9]{0,18}"}
+
+  vm_resize:
+    title: Resize VMs (approved)
+    summary: Resize up to ten VMs from VI & NetApp Right-sizing after live checks and approval.
+    area: VMware
+    aap: {type: workflow, name: "VM - resize (approved)"}
+    approval: true
+    vars:
+      vm_resize_request: {kind: text, label: VM selection from Right-sizing, max: 20000}

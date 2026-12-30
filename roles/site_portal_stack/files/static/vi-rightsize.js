@@ -750,17 +750,151 @@
     ]);
   }
 
+  /* ---------- resize request helpers ---------- */
+  function resizeInfo() {
+    var rz = ST.data && ST.data.resize;
+    return (rz && rz.enabled === true && rz.url) ? rz : null;
+  }
+  function fmtGbShort(v) {
+    var n = Math.round(Number(v || 0) * 10) / 10;
+    return (n === Math.floor(n) ? String(Math.floor(n)) : String(n)) + " GB";
+  }
+  function tickedResizeState(ids) {
+    var rz = resizeInfo();
+    if (!rz) return null;
+    var max = isNum(rz.max) && rz.max > 0 ? Math.floor(rz.max) : 10;
+    var tabStale = !!(ST.data && ST.data.stale);
+    var blocked = Object.create(null);
+    var usable = [];
+    var usedPartners = Object.create(null);
+    var backCpu = 0, backGb = 0, addCpu = 0, addGb = 0;
+
+    ids.forEach(function (id) {
+      var o = byId(id);
+      if (!o) return;
+      if (o.resize_block && o.resize_block.why) {
+        blocked[id] = o.resize_block.why;
+        return;
+      }
+      if (o.stale) {
+        blocked[id] = "Results are older than 36 h. Run the full VM - right-sizing report first.";
+        return;
+      }
+      var groups = Array.isArray(o.resize_groups) ? o.resize_groups : [];
+      var conflict = null;
+      for (var i = 0; i < groups.length; i++) {
+        if (usedPartners[groups[i]]) { conflict = usedPartners[groups[i]]; break; }
+      }
+      if (conflict) {
+        blocked[id] = "Cluster partner " + conflict + " is also ticked. Request one partner at a time.";
+        return;
+      }
+      groups.forEach(function (g) { usedPartners[g] = o.name; });
+      usable.push(o);
+      if (o.cpu && o.cpu.change === "down") backCpu += Math.max(0, o.cpu.now - o.cpu.sug);
+      else if (o.cpu && o.cpu.change === "up") addCpu += Math.max(0, o.cpu.sug - o.cpu.now);
+      if (o.mem && o.mem.change === "down") backGb += Math.max(0, Number(o.mem.now) - Number(o.mem.sug));
+      else if (o.mem && o.mem.change === "up") addGb += Math.max(0, Number(o.mem.sug) - Number(o.mem.now));
+    });
+
+    backGb = Math.round(backGb * 10) / 10;
+    addGb = Math.round(addGb * 10) / 10;
+    var reason = "";
+    if (!ids.length) reason = "Tick at least one VM first";
+    else if (tabStale) reason = "Results are older than 36 h";
+    else if (!usable.length) reason = "No ticked VM can be requested";
+    else if (usable.length > max) reason = "At most " + max + " VMs per request";
+
+    return {
+      rz: rz,
+      max: max,
+      tabStale: tabStale,
+      usable: usable,
+      blocked: blocked,
+      backCpu: backCpu,
+      backGb: backGb,
+      addCpu: addCpu,
+      addGb: addGb,
+      disabled: !!reason,
+      reason: reason
+    };
+  }
+  function tickWhyEl(id, rsState) {
+    if (!rsState || !ST.ticks[id] || !rsState.blocked[id]) return null;
+    return E("span", "rs-tick-why", "Cannot request: " + rsState.blocked[id], {"data-rs-tick-why": id});
+  }
+  function syncTickCues() {
+    if (!ST.pane) return;
+    var ids = Object.keys(ST.ticks).filter(function (id) { return !!byId(id); });
+    var rsState = tickedResizeState(ids);
+    var rows = ST.pane.querySelectorAll("[data-rs-row]");
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var id = row.getAttribute("data-rs-row");
+      var old = row.querySelector("[data-rs-tick-why]");
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      var msg = tickWhyEl(id, rsState);
+      if (msg) {
+        var host = row.querySelector(".rsb-vm") || row.querySelector("td.c-vm");
+        if (host) host.appendChild(msg);
+      }
+    }
+  }
+  function openResizeRequest(ids, rsState) {
+    if (!rsState || rsState.disabled) return;
+    var send = [];
+    rsState.usable.forEach(function (o) { if (send.length < 50) send.push(o.id); });
+    ids.forEach(function (id) { if (send.length < 50 && send.indexOf(id) < 0) send.push(id); });
+    window.location.href = rsState.rz.url + "?ids=" + encodeURIComponent(send.join(","));
+  }
+
   /* ---------- sticky ticket text bar ---------- */
   function drawBulk() {
     if (!bulkEl) return;
     clear(bulkEl);
     var ids = Object.keys(ST.ticks).filter(function (id) { return !!byId(id); });
+    var rsState = tickedResizeState(ids);
     if (!ids.length) {
-      bulkEl.appendChild(E("span", "rs-muted", "Tick VMs to copy ticket text for them (nothing ticked at start)."));
-      bulkEl.appendChild(E("button", "gl-btn sm", "Copy as ticket text", {type: "button", disabled: true, "data-rs-copy": "1", title: "Tick at least one VM first"}));
+      bulkEl.appendChild(E("span", "rs-muted", rsState
+        ? "Tick VMs to request a resize or copy ticket text (nothing ticked at start)."
+        : "Tick VMs to copy ticket text for them (nothing ticked at start)."));
+      var btns0 = [E("button", "gl-btn sm" + (rsState ? " ghost" : ""), "Copy as ticket text", {
+        type: "button", disabled: true, "data-rs-copy": "1", title: "Tick at least one VM first"
+      })];
+      if (rsState) {
+        btns0.push(E("button", "gl-btn sm primary", "Request resize \u203A", {
+          type: "button", disabled: true, "data-rs-resize": "1",
+          title: rsState.tabStale ? "Results are older than 36 h" : "Tick at least one VM first"
+        }));
+      }
+      bulkEl.appendChild(E("span", "rsb-bulk-b", btns0));
       return;
     }
     var list = ids.map(byId);
+    if (rsState) {
+      var parts = [ids.length + " ticked", rsState.usable.length + " can be requested"];
+      if (rsState.backCpu || rsState.backGb) parts.push("gives back " + rsState.backCpu + " vCPU, " + fmtGbShort(rsState.backGb));
+      if (rsState.addCpu || rsState.addGb) parts.push("adds " + rsState.addCpu + " vCPU, " + fmtGbShort(rsState.addGb));
+      bulkEl.appendChild(E("span", "rsb-bulk-t num", [E("b", null, parts[0]), " \u00B7 " + parts.slice(1).join(" \u00B7 ")]));
+      var acts = [
+        E("button", "gl-btn sm ghost", "Untick all", {type: "button", on: {click: function () { ST.ticks = Object.create(null); redraw(); }}}),
+        E("button", "gl-btn sm ghost", "Copy as ticket text", {
+          type: "button", "data-rs-copy": "1",
+          title: "Copy plain ticket text for " + ids.length + " ticked VM(s)",
+          on: {click: function () { copyText(buildTicketText(list), ids.length + " VM" + (ids.length === 1 ? "" : "s")); }}
+        })
+      ];
+      if (rsState.disabled) {
+        acts.push(E("span", "rs-rz-reason", rsState.reason, {"data-rs-resize-reason": "1", role: "status"}));
+      }
+      acts.push(E("button", "gl-btn sm primary", "Request resize \u203A", {
+        type: "button", disabled: rsState.disabled, "data-rs-resize": "1",
+        title: rsState.disabled ? rsState.reason : ("Open resize request for " + rsState.usable.length + " eligible VM(s)"),
+        on: {click: function () { openResizeRequest(ids, rsState); }}
+      }));
+      bulkEl.appendChild(E("span", "rsb-bulk-b", acts));
+      return;
+    }
     var t = calcTotals(list);
     var bits = [];
     if (t.vcpuBack || t.gbBack) bits.push("back " + t.vcpuBack + " vCPU \u00B7 " + fmtN(t.gbBack) + " GB");
@@ -840,7 +974,7 @@
     if (allowTick) {
       var cb = E("input", "rsb-tick", null, {type: "checkbox", checked: !!ST.ticks[o.id], "data-rs-tick": o.id, "aria-label": "Tick " + o.name});
       cb.addEventListener("click", function (ev) { ev.stopPropagation(); });
-      cb.addEventListener("change", function () { if (cb.checked) ST.ticks[o.id] = true; else delete ST.ticks[o.id]; drawBulk(); });
+      cb.addEventListener("change", function () { if (cb.checked) ST.ticks[o.id] = true; else delete ST.ticks[o.id]; syncTickCues(); drawBulk(); });
       line.appendChild(E("label", "rsb-tickl", cb, {title: "Tick for ticket text"}));
     } else {
       line.appendChild(E("span", "rsb-tickl"));
@@ -1082,7 +1216,7 @@
           var open = !!ST.openRows[o.id];
           var cb = E("input", "rsb-tick", null, {type: "checkbox", checked: !!ST.ticks[o.id], "data-rs-tick": o.id, "aria-label": "Tick " + o.name});
           cb.addEventListener("click", function (ev) { ev.stopPropagation(); });
-          cb.addEventListener("change", function () { if (cb.checked) ST.ticks[o.id] = true; else delete ST.ticks[o.id]; drawBulk(); });
+          cb.addEventListener("change", function () { if (cb.checked) ST.ticks[o.id] = true; else delete ST.ticks[o.id]; syncTickCues(); drawBulk(); });
           var tr = E("tr", "rsa-row" + (open ? " open" : ""), null, {id: "rs-vm-" + o.id, tabindex: "0", "aria-expanded": open ? "true" : "false", "data-rs-row": o.id});
           tr.appendChild(E("td", "c-tick", cb));
           tr.appendChild(E("td", "c-chev", E("span", "rsa-chev", open ? "\u25BE" : "\u203A", {"aria-hidden": "true"})));
@@ -1183,6 +1317,7 @@
 
     clear(ST.pane);
     ST.pane.appendChild(root);
+    syncTickCues();
     if (mapHandle) mapHandle.mount();
     if (focusQ) {
       var qEl = ST.pane.querySelector(".rsb-q");
