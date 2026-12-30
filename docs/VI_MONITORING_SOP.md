@@ -1,6 +1,6 @@
 # SOP: monitoring VMware and NetApp
 
-Open **Operations > VI & NetApp**. For storage terms, see chapter 13.
+Open **Operations > VI & NetApp**.
 
 ## 1. The page at a glance
 
@@ -31,81 +31,165 @@ Open **Operations > VI & NetApp**. For storage terms, see chapter 13.
 | **More** | Page tools | Opens menu |
 | **Reports** | Available reports | Opens selected area |
 
+### Find your task
+
+| Task | Chapter |
+|---|---|
+| Check gauges, fleet, events or copies | 2 |
+| Find, filter or group | 3 |
+| Trace a VM or storage | 4 |
+| Check impact or run a host action | 5 |
+| Ask ACT or send feedback | 5 |
+| Acknowledge, hide or restore | 6 |
+| Check who changed what | 6 |
+| Expand storage or check snapshots | 7 |
+| Review VM sizing | 8 |
+| Manage pins | 9 |
+| Check sources | 10 |
+| Hand over, share or display | 11 |
+| Check old readings | 12 |
+| Look up terms and states | 13 |
+
 ## 2. How to check the page each day
 
-1. Open **Overview**. Clear the center **Filter** with **×**. Check the feed age before trusting green gauges.
-2. Read **Right now**. **Action needed** signals critical problems, **Watch** signals warnings and **Not fully read** means coverage is incomplete. Scan **Gauges**, **Centers** and **Pinned**. Check the hidden count for critical items.
-3. Start with the first critical row in **Needs attention**. Check impact before acknowledging it. Review **Being worked** for work already underway.
-4. Open **other warnings to plan this week** and **housekeeping**. Recheck the affected item after the next read.
+1. Open **Overview**. Clear **Filter** with **×**. Check feed age (chapter 12).
+2. Read **Right now**. **Action needed** means critical, **Watch** means warnings, **Not fully read** means gaps. Scan **Gauges**, **Centers**, **Pinned** and the hidden critical count.
+3. Start with the first critical **Needs attention** row. Check impact and **Being worked** before acknowledging.
+4. Expand **other warnings to plan this week** and **housekeeping**. Recheck after refresh.
 
-### Once a week
+### Read a gauge
 
-1. Check **VMware > Fleet checks** for build differences, certificates and alarms.
-2. On **NetApp**, check **Days to full** for space estimates. Review **ONTAP versions**, **EMS alerts** and **Latency**.
-3. Review exclusions under **Ends soon** and the latest **Right-sizing** results.
+1. Compare the percentage with the outer band. Amber starts at warning, red at critical. Live limits come from portal settings or defaults. Reported aggregates use report limits.
+2. Grey can mean missing reads or maintenance. Read the caption. Click the gauge to open its item or tab.
+
+### Check the fleet weekly
+
+1. In **VMware > Fleet checks**, compare **ESXi builds** with the most common build. Follow the link when available to see differences.
+2. Check days left under **Certificate**. Click the line for vCenter **Version**, **Services** and **Clusters**.
+3. Scan the counts for **Orphaned VMs**, **Host alarms in vCenter**, **Unmanaged in SolarWinds** and **Planned maintenance**.
+4. Review **Ends soon** and **Right-sizing**.
+
+### Check space, speed and recent events on NetApp
+
+1. Read **Days to full** as an estimate at current growth. Hover for the daily rate. A dash means no estimate. Open a datastore or volume to compare growth with free space.
+2. Compare **Latency** in milliseconds with its warning and critical limits. Check the volume's **IOPS** and **MB/s** when shown.
+3. Read **EMS alerts** for the hours shown. Check unread clusters, event time, node and repeats. Expand **ONTAP message** for the original wording.
+4. Click a node under **Nodes and disks** for **takeover**, spares, rebuilds and alerts. Follow **Aggregates** to its pools.
+5. Under **ONTAP versions**, **DRIFT** marks differences from the most common version.
+
+### Check SnapMirror
+
+1. In **NetApp > Replication**, compare **lag** with the limit. **Lagging** means lag reached a threshold or exceeded twice the schedule interval. **Broken off** means updates stopped. Expand **show it** or **show them** for healthy copies.
+2. Click the destination under **Copy (route)**. Check **From**, **To** and **State**. For problems, check **The copy** for **Why** if shown.
+3. **SnapMirror page** opens separate copy monitoring.
 
 ## 3. How to find and filter
 
 ### Find an item or narrow the page
 
-1. In **Find host, VM, datastore, volume…**, type at least two characters. Combine words from the name, type, center or service. Pick a match or use arrows and **Enter**. A VM opens its host. Picking clears the box. Otherwise erase the text.
-2. Under **More > Center**, pick a center or **No center (unmatched names)** when offered. This narrows search results, gauges, lists and **Right-sizing**. The headline still covers all centers.
-3. **Needs attention** uses that same center. **Show** with a number opens group members. **Close** folds them. Click the volume warning group title to list just those warnings on **NetApp**.
+1. Type two or more characters in **Find host, VM, datastore, volume…**. Combine name, type, center or service words. Pick a match or use **↑**, **↓** and **Enter**. Selection clears the box. **Esc** hides matches. Erase text to clear.
+2. Under **More > Center**, pick a center or **No center (unmatched names)**. This narrows search, gauges, lists, **Needs attention** and **Right-sizing**. The headline covers all centers.
+3. Use **Show** and **Close** to expand and fold problems. Click the volume warning group title to list those warnings on **NetApp**.
 4. Click **×** on **Filter** or choose **More > All centers**. Check list filters separately.
 
 ### Filter the NetApp list
 
 <!-- figure:vi_sop_filter -->
 
-1. In **NetApp > Aggregates and volumes**, type part of a name in **Search volume, SVM, aggregate, datastore**. Cluster names work too.
-2. Narrow **All centers**, **All aggregates** or **All SVMs**. Changing the list center resets the aggregate and SVM.
-3. Change **Any state** to **At or over a limit**, **Critical**, **Warning**, **OK**, **Not read**, **Pinned** or **Ignored (grey)**. State chips are shortcuts. Click the selected chip again to clear it. **Hidden** opens the exclusions list.
-4. Click **Clear filters** to reset the list. **At or over a limit** now shows up to ten volumes first. Expand the rest with **Show**, then fold with **Show only the first 10 volumes**.
-5. Copy the address while **Filter results** is open. The URL keeps the list search, menu choices and warning filter under `#netapp/list/`. Changing the top search or center does not update the URL. An existing `?q=` or `?site=` can reapply on reload.
+1. Under **NetApp > Aggregates and volumes**, type in **Search volume, SVM, aggregate, datastore**. Cluster names work too.
+2. Narrow **All centers**, **All aggregates** or **All SVMs**. Changing center here resets aggregate and SVM.
+3. Replace **Any state** with **At or over a limit**, **Critical**, **Warning**, **OK**, **Not read**, **Pinned** or **Ignored (grey)**. State chips toggle filters. **Hidden** opens exclusions.
+4. **Clear filters** resets the list. **At or over a limit** shows ten volumes first. Expand with **Show**, fold with **Show only the first 10 volumes**.
 
 ### Group the VMware list
 
 1. Open **More > Group by …**. Choose **Cluster**, **Name** (ignore trailing numbers), **Word rules** or **Words + own** (shared groups first).
 2. Set **Order** to **Worst first** or **Settings order**. Restore **Center (default)** or click **Hide bar** for the normal sections. This browser remembers grouping and order.
-3. **Edit groups…** shows shared groups. Portal admins can choose a grouping, click **Select to group**, tick hosts or datastores, enter **New group name** and click **New group…**.
+3. Use **Fold** or **Open** on a group. Under **Edit groups…**, **Try a name** tests word rules.
+4. Portal admins can choose a grouping, click **Select to group**, tick hosts or datastores, enter **New group name** and click **New group…**.
+5. Under **Edit groups…**, admins can **Rename** a shared group or confirm **Delete** to return members to word rules.
 
 ### Filter Right-sizing
 
 1. Choose **Cluster**, **History** or **Confidence**, or enter a **VM or service**. In **Lanes**, click a cluster bar to filter and again to release. Switching lanes resets those three menus but keeps search text.
-2. **Map** and **Table** start with **Verdict** set to **To change** (too big, too small or limited). Choose **All verdicts** to include the rest. Drag around dots on **Map** to narrow the list. Click **×** on **Picked on map** to release it.
-3. **Clear** resets the filters to defaults, including **To change**. In **Lanes** or **Map**, reset **Order** to **Most freed first** separately. The browser remembers **View**. The URL does not save these filters.
+2. In **Map** and **Table**, switch **Verdict** from **To change** (too big, too small or limited) to **All verdicts** for everything. Drag around dots to filter. **×** on **Picked on map** releases them.
+3. **Clear** restores defaults including **To change**. In **Lanes** or **Map**, reset **Order** separately to **Most freed first**.
 
 ### Check the other lists
 
-1. In **Hidden and ignored > Objects**, choose **Hidden**, **Ignored**, **Critical** or **Ends soon** (today through seven days ahead). **All** resets the list.
+1. In **Hidden and ignored > Objects**, choose **Hidden**, **Ignored**, **Critical** or **Ends soon** (today through seven days ahead). **All** resets the list. Click a name for details or **Rule** for its rule.
 2. In **Sources**, choose **vCenters**, **NetApp** or **Needs you** for problems. Return to **All**.
 
 ## 4. How to follow the storage chain both ways
 
-On **Overview**, turn the guide on. In **How the parts hang together, live**, a box opens a list and a problem badge opens details. For individual links use **Where it sits**.
-
 ### From an aggregate to hosts and VMs
 
-1. In **NetApp > Aggregates and volumes**, click the aggregate name. Its volume count in the list expands the rows below it. Without filters, volumes over a limit appear separately above.
-2. In the aggregate panel, find **Volumes in it**, fullest first. Read **Datastore** beside each volume. Click a volume name.
-3. Check **Datastore** for all known names. In **Where it sits**, click a datastore box. The picture shows up to three datastores. Use the top search for the others. **no datastore** means there is no linked datastore to open.
-4. **Mounted on** gives a host count. Under **VMs on it**, read each VM's service and host where available. Find that host by name. Check **Datastores it mounts** to confirm the path.
+1. With the guide on, **Overview > How the parts hang together, live** links boxes to lists and badges to problems.
+2. Under **NetApp > Aggregates and volumes**, click the count to unfold volumes. Without filters, over-limit volumes appear separately above.
+3. Click the aggregate name. Under **Volumes in it** (fullest first), check **Datastore**. Open a volume for all linked names.
+4. In **Where it sits**, click a datastore box. Up to three appear. Search for others. **no datastore** means no known link.
+5. Check **Mounted on** for host count and **VMs on it** for services and hosts.
 
 ### From a datastore to the aggregate
 
-1. Open **VMware > Datastores**. Expand **show them** or **show it** for folded rows. Read **Volume / aggregate** and click the datastore name. In the compact **Datastores by group** list, go straight to the name.
-2. Check **Backed by** for the volume, pool and cluster. In **Where it sits**, click the volume to check **SVM** and **snap reserve**, then the aggregate to check free space and **Expand limit** when shown.
-3. Stop at **no volume match**, **Not verified** or **no volume read**. An unnamed aggregate can show **not read**. Check **Sources** and **Hidden and ignored**. An excluded volume also breaks the displayed link.
+1. In **VMware > Datastores**, expand **show them** or **show it**. Read **Volume / aggregate**. Click the datastore name, also available under **Datastores by group**.
+2. Check **Backed by** for volume, pool and cluster. In **Where it sits**, open the volume for **SVM** and **snap reserve**, then the aggregate for free space and **Expand limit**.
+3. For **no volume match**, **Not verified**, **no volume read** or **not read**, check **Sources** and **Hidden and ignored**. Exclusions can break links.
+
+### Find one VM's storage
+
+1. Pick a **VM** search result. Its host opens with the VM highlighted. Read **Where** for cluster and vCenter.
+2. Open candidates under **Datastores it mounts**. Confirm the VM under **VMs on it**. Use **Show** for more. A VM can use several datastores.
+3. Follow **Backed by** and **Where it sits** as above.
 
 ## 5. How to read a problem and decide
 
 <!-- figure:vi_sop_problem -->
 
-1. Click **Details**. Read **Next step** and **What it hits**. Look for **P1** services, domain controllers and related warnings.
-2. Check **Where it sits** if present. Expand **raw alerts behind this row** for evidence and age.
-3. Read **Guide** sections **What this means**, **Check first** and **Then**. Do the checks before deciding on a change. **Ask ACT about this** fills in a question about the row.
-4. When offered, **Maintenance mode** and **Unmanage / Re-manage** open host forms. Check **Action**, **Duration** if shown and **Reason / ticket** before **Run action**. **SnapMirror page** opens copy monitoring.
-5. To flag a misleading finding, choose **Feedback**, then **Useful**, **Wrong** or **Noisy**. Add context and click **Send feedback**. Admins can use **Open the feedback log** or **More > Feedback log**. Use **Back** to return.
+1. Open **Details**. Read **Next step** and **What it hits**. For full storage, check VM counts, hosts and domain controllers. Service chips rank **P1** (essential), **P2** (important), then **P3** (lower priority). One VM can serve several services.
+2. For VM names, follow **Where it sits** to each datastore (chapter 4). Check related warnings and expand **raw alerts behind this row** for evidence and age.
+3. Read **What this means**, **Check first** and **Then** before deciding. Use **Back** or **Esc** to leave details.
+
+### Before taking a host down
+
+1. Click **Room for a failure**. Under **Clusters and hosts**, open the cluster. **N+1** checks capacity after one failure. Stop for **Lost**, a lone host or **Not read**.
+2. Check **Hosts** for outages and maintenance. Under **Load, cluster average**, hover over **CPU** and **Memory** bars for limits.
+3. Click the host. Check **State**, **Problems on it** and **VMs on it**.
+
+### Run a host action
+
+1. From a host problem, click the host in **Where it sits**. **Read-only** in the header means host actions are off or you lack **Run**. Each job also requires **Run**.
+2. For VMware, click **Maintenance mode**. Set **Action** to **Start maintenance mode** or **Exit maintenance mode**.
+3. For SolarWinds, click **Unmanage / Re-manage**. **Unmanage in SolarWinds** suspends alerts. Set **Duration** to **1h**, **4h**, **8h** or **until**. **Re-manage in SolarWinds** restores monitoring and ignores duration.
+4. Enter **Reason / ticket**. Verify host and action. **Cancel** closes the form. **Run action** requests a live AAP job without workflow approval. The default templates reject these fields. A required second confirmation also blocks launch.
+5. If **Launched** appears, record the AAP job number. **Open job** may show **Not here** even after launch. Recheck the host after refresh.
+
+### Ask ACT
+
+1. In problem or item details, click **Ask ACT about this**. Review the prefilled question. Editing drops the item link. Preview **What is sent**.
+2. Submit with **Send** or **Enter**, or click a suggestion. **Shift+Enter** adds a line. **Stop** requests cancellation.
+3. Under **Questions**, click an earlier question to revisit it. For saved answers open **Conversation history**, expand a question, then choose **Back to chat**.
+4. Check **Follow-ups use** for context. **Start over** clears this conversation for a new topic.
+
+### Work with an answer
+
+1. Click headings to sort. **Show more** expands results. **×** removes a filter and reruns the question.
+2. **Copy** copies answer text and rows. **Download CSV** saves results. **Show these on VI & NetApp** marks matching rows. **Clear** removes marks.
+3. Rate the answer **Helpful** or **Not helpful**.
+4. On a job card, use **Last report** or **Fill in the Run form** when offered. ACT never starts jobs. For missing access use **Ask for access**, then **Send request**.
+
+### Move or resize Ask ACT
+
+1. On wide screens, drag the header to move, bottom right corner to resize or divider to widen **Questions**.
+2. **Tab** and **Shift+Tab** cycle inside the window. Focus a grip and use arrows. **Reset window** restores the layout. **Esc** closes it. **Alt+A** toggles Ask ACT.
+
+### Send feedback
+
+1. Choose **Feedback** in the header for the page or in **Details** for a problem. Pick **Useful**, **Wrong** or **Noisy**.
+2. Add an optional note. Click **Send** (page) or **Send feedback** (problem). **Operations feedback** records your account and comment.
+3. Admins can choose **Open the feedback log** or **More > Feedback log**. Set **Rating** and **Item**, click **Filter**, then **Download CSV**.
+
+**Admin > Access** grants **Pin**, **Hide** and **Sources** for **VI & NetApp**, **Run** for jobs and **Admin** for the feedback log.
 
 ## 6. Acknowledge, Hide, Ignore
 
@@ -120,70 +204,80 @@ On **Overview**, turn the guide on. In **How the parts hang together, live**, a 
 | Scope and right | Team, **Hide** | Team, **Hide** | Team, **Hide** |
 | Duration | Until undone, worse or cleared | Through end date or ongoing | Same as **Hide** |
 
-E-mail reports still list these objects. A gauge can stay red after acknowledgement. Missing reads still matter. A host exclusion covers load, certificates and SolarWinds findings. A snapshot finding can be excluded while its volume stays visible.
+E-mail reports still list these objects. Gauges can stay red after acknowledgement. Host exclusions cover load, certificates and SolarWinds. Excluding a snapshot finding leaves its volume visible.
 
 ### Mark work underway
 
 <!-- figure:vi_sop_attention -->
 
-1. Click **Acknowledge** on a row or whole group in **Needs attention**. For part of a group, click **Show**, tick members and click **Acknowledge ticked**. Select up to 100 at once.
-2. Add an optional note of up to 60 characters. Click **Save**. **Being worked** shows who, when and the note. **Always shown** allows acknowledgement only.
+1. In **Needs attention**, click **Acknowledge** on a row or group. For selected problems, click **Show**, tick members, then **Acknowledge ticked**. Maximum 100. **Always shown** allows acknowledgement only.
+2. Add up to 60 characters and click **Save** or press **Enter**. **Esc** cancels. **Being worked** shows who, when and the note.
 
-### Hide or ignore one or more items
+### Hide or ignore items
 
 <!-- figure:vi_sop_hide -->
 
-1. Click **Hide** on the row or group. Choose **Hide or ignore this one** if offered. For selected members use **Hide ticked**. Protected findings stay open.
-2. For storage, use **Hide** on a datastore, aggregate, volume or LUN, or **Hide or ignore** in details. Find LUNs under **LUNs on it** in volume details. On **NetApp**, tick rows and choose **Hide or ignore**.
-3. Choose **Hide** for clutter or **Ignore** to keep readings visible. Hiding an aggregate normally hides its volumes. Ignoring just the aggregate leaves volumes counted. LUNs inherit the volume choice unless overridden.
-4. Select **Why**. Add a note for **Other**. Under **Until**, choose a period, **Pick a date** and **End date**, or **No end date**. A broken-off copy requires an end date within 30 days.
-5. Leave the return switch on to see critical changes. Click **Save for the team**. For a pin, choose **Ignore** or use **Unpin and hide**, then **Confirm: unpin then hide**. This also needs **Pin**.
+1. Click **Hide** on a row or group, then **Hide or ignore this one** if offered. **Hide ticked** covers selected members. Protected findings stay open.
+2. For storage, use **Hide** on a row or **Hide or ignore** in details or on ticked **NetApp** rows. Volume details list **LUNs on it**. Expand the hidden LUN count to inspect them.
+3. **Hide** on an aggregate normally hides its volumes. **Ignore** leaves volumes counted. LUNs inherit volume choices unless overridden.
+4. Pick **Why**. **Other** requires a note. Under **Until**, choose a period, **Pick a date** and **End date**, or **No end date**. Broken-off copies require expiry within 30 days.
+5. Keep critical returns on. Click **Save for the team**. For pins choose **Ignore** or **Unpin and hide**, then **Confirm: unpin then hide** (also needs **Pin**).
 
 ### Cover future matches
 
-1. Open the hidden count beside the tabs or **Nothing hidden**. Choose **Rules > + Add a rule**. Shortcuts include **Hide all N like this** on problems and **Make these N a rule** on matching lists.
-2. Pick the scope, such as all volumes on one SVM or a name prefix. Check the preview. Set the same choices and click **Save the rule for the team**. A direct choice wins over a rule. The first matching rule wins among rules.
+1. Open the hidden count or **Nothing hidden**. Choose **Rules > + Add a rule**. Shortcuts include **Hide all N like this** and **Make these N a rule**.
+2. Select a scope (SVM or name prefix, for example). Preview matches, set choices and click **Save the rule for the team**. Direct choices win, then the first matching rule.
 
 ### When things come back into view
 
-1. In **Being worked**, click **Undo** for one problem or **Undo all** for a group. Open problems return to **Needs attention**.
-2. Acknowledgement ends if priority rises, usage rises by at least two percentage points or the group grows. The row shows why. **History** records **Acknowledgement ended: got worse**.
-3. When all contributing reads confirm the problem has cleared, **History** records **Acknowledgement ended: problem gone**. A recurrence starts open. Recovery alone does not cancel **Hide** or **Ignore**.
-4. The day after the end date, the entry or rule expires. **History** shows **End date passed**. The item counts again unless another exclusion applies.
-5. With **Bring it back if it turns critical** on, a critical item returns and counts with **Back: critical**. When the trigger clears, the exclusion resumes. A missing read cannot confirm recovery.
-6. For an already critical problem, **Bring it back if it gets worse** checks the same increases as acknowledgement. A different critical finding also brings it back.
-7. With the switch off, critical items can stay excluded. The header and **TV view** warn how many. In **Rules**, switch **Stays if critical** to **Back if critical** to restore them.
-8. Protected alarms such as host down still appear. Stale or unknown items bypass exclusions. So does a broken-off copy without a valid short end date.
-9. Use the six-second **Undo** after saving, or **Objects > Bring back** on one or several ticked entries. Changing **Hide** to **Ignore** restores the row in grey.
-10. **Remove rule** releases its matches. A renamed item can stop matching a prefix. Check for other rules. Rules skip pins marked **Pinned, kept** until unpinned.
-11. For an inherited choice click **Bring back only this one**. For a rule, open **Not this one** and select the item. **Exception** keeps it visible. **Bring back** on the exception removes it.
-12. If the server cannot read saved choices, it uses an empty list. Look for **Hide list unavailable**.
+1. In **Being worked**, **Undo** reopens one problem. **Undo all** reopens a group.
+2. Acknowledgement ends if priority rises, usage climbs at least two percentage points or membership grows. The row explains why. **History** shows **Acknowledgement ended: got worse**.
+3. Once all contributing reads confirm recovery, **History** shows **Acknowledgement ended: problem gone**. Recurrences start open. Exclusions survive recovery.
+4. Entries and rules expire the day after their end date. **History** shows **End date passed**. Other exclusions can still apply.
+5. **Bring it back if it turns critical** restores counting with **Back: critical**. Recovery resumes exclusion. Missing reads cannot confirm recovery.
+6. For critical problems, **Bring it back if it gets worse** uses step 2's triggers. A different critical finding also restores visibility.
 
-Review team changes, acknowledgements, expiry, automatic critical returns and renewals in **Hidden and ignored > History**.
+### Check exceptions and restore items
+
+1. The header and **TV view** flag critical items still excluded. Under **Rules**, switch **Stays if critical** to **Back if critical**.
+2. Host outages, stale or unknown items and broken-off copies without valid short end dates bypass exclusions. If saved choices cannot be read, **Hide list unavailable** signals an empty list.
+3. Use **Undo** within six seconds of saving or **Objects > Bring back** for one or several ticked entries.
+4. Use **Objects > Change** or **Rules > Edit**, adjust **Until** or switch to **Ignore** for grey rows, then **Save changes**.
+5. **Remove rule** releases matches. Renaming can break prefix matches. Rules skip **Pinned, kept** until unpinned.
+6. Choose **Bring back only this one** for inherited exclusions or **Not this one** for rules. **Exception** keeps the item visible. **Bring back** removes the exception.
+
+### Check who changed what
+
+1. Open **Hidden and ignored > History**. Find the item, newest first. Check who changed what and when. **automatic** marks system changes.
+2. **Show more** reveals older changes, up to 90 days or 10,000 rows, whichever comes first.
 
 ## 7. Where to expand a volume and clean up snapshots
 
-For general links, look below **NetApp > Replication** for **NetApp snapshots page** and the expansion link. Aggregate details also offer general links. A storage problem may offer either action. Always verify the target.
+### Tell snapshots apart
+
+1. If **Old VM snapshots** appears under **Needs attention**, check age and size. These copies live on datastores. Use **VM - snapshot report** for details.
+2. NetApp snapshots live in volumes. Above 100% **snap reserve**, they consume data space. **NetApp snapshots page** below **Replication** lists NetApp snapshots.
+3. Aggregate details also offer general cleanup and expansion links. Verify targets on problem links.
 
 ### Expand a volume
 
-1. Check the aggregate's free space and **Expand limit**. Open the volume or its matched datastore. **Expand: run NetApp - expand volume** needs permission to run the expansion job, a fresh volume, an unblocked aggregate and one matching current job choice.
-2. The targeted link opens **Actions > Confirm** with the volume selected. Verify the target and requested size. Keep **Job type** on **Check - the plan only, nothing is changed**. Click **Run** to get the plan.
-3. Review the plan. To change storage, reopen the form and explicitly select **Run - the job does its work** if offered. Check the values again before **Run**. This launches a job directly, without a workflow approval.
-4. Check job status, then refresh the page. Verify volume size, aggregate free space and datastore capacity.
+1. Check pool space and **Expand limit**. Open a volume or matched datastore. Click **Expand: run NetApp - expand volume**. Targeting requires **Run**, fresh data, an unblocked aggregate and one matching job choice.
+2. In **Actions > Confirm**, verify volume and size. Keep **Job type** at **Check - the plan only, nothing is changed**. Click **Run**.
+3. Review the plan. To apply, reopen, choose **Run - the job does its work** if offered, verify values and click **Run**. No workflow approval.
+4. Check job status. Refresh and verify volume size, pool space and datastore capacity.
 
 ### Clean up NetApp snapshots
 
-1. **NetApp snapshots** in volume or matched datastore details opens the snapshots page filtered by cluster and volume. It needs access to that page.
-2. Tick eligible snapshots. Check the SVM, volume, names and age. Leave protected copies alone. **Exact total** runs a reclaim estimate when allowed and several picks share a volume.
-3. **Delete selected** requires permission to run the deletion job. Review the confirmation list before agreeing. Confirm again if prompted. Confirmation submits a job that checks retention and ownership.
+1. With page access, click **NetApp snapshots** in volume or matched datastore details to filter by cluster and volume.
+2. Tick eligible snapshots. Verify SVM, volume, names and age. Skip protected copies. **Exact total** estimates reclaimable space for multiple picks on one volume when permitted.
+3. **Delete selected** requires **Run** on the deletion job. Check the list and confirm twice if prompted. The job checks retention and ownership.
 4. Check deleted, skipped and failed results and **Space freed**. Recheck volume free space and **snap reserve**.
 
 ## 8. Right-sizing
 
-1. Open **Right-sizing** to compare assigned CPU and memory with usage. The tab reads saved **VM - right-sizing report** results. Hidden VMs are omitted. Ignored VMs stay out of totals. Nothing here resizes a VM.
-2. Open a row for limits, history source and days. The vCenter collector takes priority each day. Aria Operations fills gaps. **History** also distinguishes **Collector + Aria**, **vCenter averages** and **No history**.
-3. Choose **View > Lanes** to decide what to do.
+1. Compare assigned CPU and memory with usage from the saved **VM - right-sizing report**. Hidden VMs are omitted. Ignored VMs stay out of totals. Nothing here resizes a VM.
+2. Open a row for limits, source and days. Aria Operations fills days missing from the vCenter collector. **History** also distinguishes **Collector + Aria**, **vCenter averages** and **No history**.
+3. Choose **View > Lanes**. Expand **How it decides** for the reasons.
 
 | Lane | Meaning | Next step |
 |---|---|---|
@@ -196,36 +290,53 @@ For general links, look below **NetApp > Replication** for **NetApp snapshots pa
 
 ### Compare and refresh
 
-1. On **Map**, hover or focus a dot to compare CPU and active memory p95. Use **Table** to compare VMs by cluster and sort by column.
-2. Tick VMs and click **Copy as ticket text**. The selection spans filters. **Untick all** resets it.
-3. **Stale** means over 36 hours old. Run the full **VM - right-sizing report** with a **Report database** credential. Restricted runs or missing VM identifiers leave the last full results in place. Click **Refresh** or **Check again** to reread the database.
+1. Hover over a **Map** dot for CPU and active memory p95. Click to clear filters and reveal the VM. **Enter** or **Space** opens a focused dot or row.
+2. In **Table**, click arrow headings to sort and cluster names to fold. Use **Show** for more rows. **Check host** opens VMware when offered.
+3. Use **Copy ticket text** for one VM. For several, tick rows across filters and click **Copy as ticket text**. **Untick all** resets selection. If copying fails use **Copy ticket text manually**.
+4. **Stale** means over 36 hours old. Run the full **VM - right-sizing report** with a **Report database** credential. Restricted runs or missing VM identifiers preserve previous results. **Refresh** or **Check again** rereads the database.
 
 ## 9. Pins
 
 1. With **Pin** access, click **Pin** on a datastore, aggregate or volume. It joins the team watch list. Click **Pinned** again to remove it.
-2. On **NetApp**, tick several rows and click **Pin** or **Unpin**. **Clear ticks** cancels the selection.
-3. Under **Overview > Pinned**, click **Arrange**, use the arrows or drag to reorder, then click **Done**. Use **Unpin** to remove a **Not found** entry.
+2. Tick **NetApp** rows or a column checkbox. **Pin** adds new picks. **Unpin** appears when all picks are pinned. **Clear ticks** cancels selection.
+3. Under **Overview > Pinned**, expand **more pins**. Choose **Arrange**, drag or use arrows, then **Done**.
+4. Open **Not found**. The source answered but the item may have moved, changed name or disappeared. Check last sighting, then **Unpin** obsolete entries. **Undo** reverses removal for six seconds.
 
 ## 10. Sources
 
 <!-- figure:vi_sop_sources -->
 
-1. Open **Sources > Details** for the last read and origin. **Settings** entries are locked. **Not in e-mail reports** identifies live-only sources.
-2. Changes require **Sources** access. On portal entries, **Test again** copies the login from AAP again and tests it. Confirming **Remove…** stops reads and leaves the AAP login.
-3. **+ Add a vCenter or NetApp** opens the source form. **Read again** refreshes logins. **Test** with **New login** stores the credential in AAP. A passed test enables **Add**, which starts the first read.
+1. Open **Sources > Details** for last read and origin. **Settings** entries are locked. **Not in e-mail reports** marks live-only sources. **Open on the VMware tab** or **Open on the NetApp tab** shows inventory.
+2. Changes require **Sources**. For portal entries **Test again** recopies and tests the AAP login. Confirming **Remove…** stops reads but retains the login.
+3. Click **+ Add a vCenter or NetApp**. Pick **vCenter** or **NetApp cluster**, enter **Host name** and choose **Login**. **Read again** refreshes logins.
+4. **Test** stores a **New login** in AAP. A pass enables **Add**, which retests and starts reads.
 
 ## 11. Wall screen, sharing, reports and Help
 
-1. Click **TV view** for gauges, problems, center lights and up to eight pins. When there are more, the worst come first. **Exit TV view** returns.
-2. Use **More > Share to Teams** for the summary or **Share to Teams** in details for one item.
-3. **VMware reports** and **NetApp reports** open the corresponding **Reports** area when available.
-4. **Help** opens **How to read this page**. Choose **SOP: how to use this page** or **SOP as a PDF**. **Guide off** turns explanations on. **Guide on** turns them off.
+### Copy a link
+
+1. Choose a tab, jump from **Centers** or open details. Copy the browser address. **TV view** also has an address. From **Overview**, link to **Help** or any **Hidden and ignored** tab.
+2. For **NetApp**, copy **Filter results** before opening details. `#netapp/list/` preserves search, picks and warning filters.
+3. Links omit top search and center changes, grouping, **Sources** and **Right-sizing** filters. Each browser remembers its own **View**. Existing `?q=` or `?site=` can reapply.
+
+### Hand over a shift
+
+1. Use the **Acknowledge** note for the next check. Expand **show them** for additional **Being worked** notes. Review **Pinned** and **History**.
+2. Choose **More > Share to Teams** for the summary or **Share to Teams** in details for one item.
+3. Check the preview. Click **Share to Teams** again. Paste with **Ctrl+V** in Teams. If needed use **Save picture** or **Select text**.
+
+### Display or look up details
+
+1. **TV view** shows gauges, problems, center lights and up to eight pins. Overflow puts worst first, ignored last, ties in team order. **Exit TV view** returns.
+2. **VMware reports** and **NetApp reports** open their **Reports** areas.
+3. In **Help > How to read this page**, open **SOP: how to use this page** or **SOP as a PDF**. **Docs: Operations** under **More** opens Docs.
+4. Click **Guide off** to enable explanations. Click dotted words for meanings. **Guide on** or **Hide guide** disables guidance.
 
 ## 12. When data looks old or shows Not read
 
-1. Hover over **feeds not read** for age and reason. Click it to open **Sources**. Treat missing readings as unknown.
-2. Use **More > Refresh now** or **Retry now** after a failure. Check the read time again.
-3. **Pause auto-refresh** holds the display. **Resume auto-refresh** restarts 45-second updates. An open form or ticked members in **Needs attention** can hold automatic updates for five minutes. The timed refresh drops the form and ticks.
+1. Check **oldest** for feed age. Hover over **feeds not read** for age and reason. Click for **Sources**. Treat gaps as unknown.
+2. **Refresh failed** leaves earlier numbers visible. Click **Retry now** or **More > Refresh now**. Recheck the time.
+3. **Pause auto-refresh** shows **paused**. **Resume auto-refresh** restarts 45-second updates. **held** indicates a form or ticks in **Needs attention**. Automatic refresh drops them after five minutes.
 
 ## 13. Reference tables
 

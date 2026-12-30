@@ -2,7 +2,7 @@
 
 ## 1.205.2 — 2026-12-30
 
-- **One SOP for Operations > VI & NetApp.** Help opens the SOP in Docs or as a PDF. It covers filters, storage links in both directions, volume expansion, snapshot cleanup and VM right-sizing.
+- **One SOP for Operations > VI & NetApp.** Help opens the SOP in Docs or as a PDF. Use **Find your task** for fleet and storage checks, host actions, Ask ACT, snapshots, expansion, right-sizing and shift handover.
 - **Know when problems return.** Compare Acknowledge, Hide and Ignore, see what the team sees and check History.
 
 **To set up** — sync the project in AAP, then run **Site portal - deploy**.
