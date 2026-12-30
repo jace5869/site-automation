@@ -226,12 +226,13 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
-| 1.204.2 | 2026-12-30 | VMware tab refresh with a maintenance host | None |
+| 1.205.0 | 2026-12-30 | None | None |
+| 1.204.2 | 2026-12-30 | VMware tab refresh, maintenance host | None |
 | 1.204.1 | 2026-12-30 | Ask ACT window: move, resize | None |
 | 1.204.0 | 2026-12-30 | Needs attention: Acknowledge, Hide, groups | 1, 7 |
 | 1.203.0 | 2026-12-29 | Faster Ask ACT; how-to SOP | 1–12 |
 | 1.201.0 | 2026-12-29 | Feedback button in the page head | 2 |
-| 1.200.0 | 2026-12-29 | Links to VMware and NetApp reports | 1, 9 |
+| 1.200.0 | 2026-12-29 | Links to VMware, NetApp reports | 1, 9 |
 | 1.199.0 | 2026-12-29 | Hide, rules, LUN list, history | 1–3 |
 | 1.198.0 | 2026-12-28 | Sources panel | 1–3 |
 | 1.197.0 | 2026-12-28 | Short SOP, Help link | 1–3 |

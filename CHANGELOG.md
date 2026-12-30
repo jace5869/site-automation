@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.205.0 — 2026-12-30
+
+- **New job: VM - import Aria history.** Aria Operations becomes a second source of VM history for the right-sizing
+  report. The job reads older five-minute CPU and memory samples from Aria and stores them in the report database.
+  Survey: **Check only** (writes nothing, shows a sample to compare with vCenter) or **Import** for 2, 7, 30, 60 or
+  90 days. Keep **VM - collect performance** running: for each VM and day the report uses the collector when it has
+  points, otherwise Aria, and names the sources it used.
+- **No cuts from Aria history alone.** Aria history has no ballooning, swap or ready counters, so the report
+  suggests no CPU or memory cut for a VM whenever it uses Aria days for it.
+- **Matching by UUID only.** A VM is matched by vCenter instance UUID and VM instance UUID, never by name. What
+  could not be matched is counted and listed.
+- **Limits.** A stored day is not asked again: a VM without data in Aria that day keeps a gap for it. Not checked
+  against a real Aria Operations server yet - run **Check only** first and compare the sample with vCenter. Errors
+  carry the codes `SA-ARIA-01` to `SA-ARIA-10` (VMware guide, "VM history from Aria Operations").
+- **A site without Aria** needs to do nothing: without the credential the template is not created and the report
+  works as before.
+
+**To set up** — sync the project in AAP. Only for Aria: create the **Aria Operations** credential type and
+credential, add `aria_operations` under `aap_templates_credentials`, run **AAP - set up job templates** with
+`aap_templates_only: ["VM - import Aria history"]`, then launch the job with **Check only**.
+
 ## 1.204.2 — 2026-12-30
 
 - **VI & NetApp: "Refresh failed" on the VMware tab.** The open panel of an ESXi host in maintenance mode broke the
