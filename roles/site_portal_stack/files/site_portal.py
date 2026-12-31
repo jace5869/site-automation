@@ -974,7 +974,8 @@ class Config(object):
         self.vm_resize_policy = (
             ops_resize.policy_from_env(e, _wall_excl_vms) if ops_resize is not None
             else {"max_vms": 10, "min_vcpus": 2, "min_vcpus_windows": 2, "min_mem_gb": 2.0, "min_mem_gb_windows": 4.0,
-                  "protected": [], "exclude": list(_wall_excl_vms), "partner_groups": [], "workflow_name": "VM - resize (approved)"}
+                  "protected": [], "exclude": list(_wall_excl_vms), "partner_groups": [], "workflow_name": "VM - resize (approved)",
+                  "enabled": False}
         )
         # 1.198.0: portal-added sources (section 7.1 & 7.2)
         self.portal_sources = bool(self.wall and flag(g("PORTAL_SOURCES", "1")))
@@ -3830,6 +3831,9 @@ def approve_refusal(cfg, cn):
 # in AAP), whatever a site's portal_actions or a found template's label says
 PCP_REFUSAL = "Not started: run 'Linux - PCP enable' in AAP (it installs packages; the portal only links to it)."
 ACT_OFF_ERROR = "ACT is off on this site (site_act_enabled: false)."
+# 1.208.0: VM resize is off until portal_vm_resize_enabled is true; the button still shows, disabled, with this reason
+RESIZE_OFF_REASON = "VM resize is not enabled on this portal. Ask the portal admin to set portal_vm_resize_enabled."
+RESIZE_OFF_ERROR = {"code": "RESIZE-OFF", "error": "RESIZE-OFF: " + RESIZE_OFF_REASON}
 
 
 SOURCES_PLAYBOOKS = ("site_portal_sources.yml", "site_portal_source_login.yml")
@@ -7272,6 +7276,8 @@ def action_page(cfg, portal, cn, name, query, embed=False):
             block = '<p class="note warn">%s</p>' % esc(msg)
         elif not cfg.page_allowed(cn, "ops"):
             block = '<p class="note warn">%s</p>' % esc(portal_access.denied_message(cfg, "ops"))
+        elif not (getattr(cfg, "vm_resize_policy", None) or {}).get("enabled"):
+            block = '<p class="note warn"><b>Not enabled</b> \u00b7 %s</p>' % esc(RESIZE_OFF_REASON)
         else:
             block = (
                 '<p class="lede">Start this from VI &amp; NetApp \u203a Right-sizing.</p>'
@@ -11677,11 +11683,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/ops/resize":
                 if not getattr(cfg, "operations", True):
                     return self._send(404, message_page(cfg, "Operations off", "Operations page is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
+                if not (getattr(cfg, "vm_resize_policy", None) or {}).get("enabled"):
+                    return self._send(403, message_page(cfg, "Resize off", RESIZE_OFF_REASON, cn), "text/html; charset=utf-8")
                 status, page = resize_request_page(cfg, portal, cn, statics)
                 return self._send(status, page, "text/html; charset=utf-8")
             if path == "/api/ops/resize":
                 if not getattr(cfg, "operations", True):
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if not (getattr(cfg, "vm_resize_policy", None) or {}).get("enabled"):
+                    return self._send(403, RESIZE_OFF_ERROR)
                 if ops_resize is None:
                     return self._send(503, {"error": "SA-RESIZE-42: VM resize module unavailable."})
                 portal.refresh_soon()
@@ -11804,7 +11814,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 doc["resize"] = {"enabled": False}
                 if ops_resize is not None and doc.get("state") == "ok" and rs_reader.connect is not None and "vm_resize" in portal.actions:
                     rz_act = portal.actions["vm_resize"]
-                    if template_allowed(cfg, cn, rz_act):
+                    if not (cfg.vm_resize_policy or {}).get("enabled"):
+                        # 1.208.0: off - everyone who may open the tab sees the button, disabled, and why
+                        doc["resize"] = {"enabled": False, "gated": True, "reason": RESIZE_OFF_REASON}
+                    elif template_allowed(cfg, cn, rz_act):
                         try:
                             rz_tid, rz_off = portal.state("vm_resize", rz_act)
                         except Exception:
@@ -13149,6 +13162,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 event = "placement_refused" if m_dec and m_dec.group(2) == "placement" else "refused"
                 portal.log.add({"event": event, "user": cn, "ip": self._ip(), "path": path, "why": "not from a portal page (CSRF check)"})
                 return self._send(403, {"error": "Refused: send it from the portal's page (reload the page and try again)."})
+            if m_ops_resize and not (getattr(cfg, "vm_resize_policy", None) or {}).get("enabled"):
+                return self._send(403, RESIZE_OFF_ERROR)
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:

@@ -284,6 +284,8 @@ def policy_from_env(env, wall_exclude_vms=()):
         "exclude": exclude,
         "partner_groups": _parse_partner_groups(env.get("PORTAL_VM_RESIZE_PARTNER_GROUPS")),
         "workflow_name": wf,
+        # 1.208.0: off by default; the portal refuses resize requests (RESIZE-OFF) until an admin turns it on
+        "enabled": str(env.get("PORTAL_VM_RESIZE_ENABLED", "0") or "0").strip().lower() in ("1", "true", "yes", "on"),
     }
 
 

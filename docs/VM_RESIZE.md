@@ -60,7 +60,10 @@ organization and project, the same VM inventory ID and a new approval. A restore
    Set `vm_resize_partner_groups` to lists of partner names or VM instance UUIDs,
    for example `[[app01, app02]]`. Check unknown partners before approving.
    Run **VM - right-sizing report** with database saving enabled and full scope.
-5. Run **Site portal - deploy**. The button **Request resize ›** appears after that.
+5. Run **Site portal - deploy**. The button **Request resize ›** appears after that, but it stays
+   disabled with **Not enabled** until you set `portal_vm_resize_enabled: true` (default `false`).
+   With it off, the portal refuses resize requests with `RESIZE-OFF` and the button shows the reason.
+   Turn it on only after steps 1 to 4 are done.
 
 ## Shutdown and recovery
 
@@ -132,6 +135,7 @@ environment cannot run recovery. Keep job history for restores.
 | SA-RESIZE-37 | The VM is on at the reported size, but Tools did not answer. The run stops. Check the console and Tools service. |
 | SA-RESIZE-38 | Earlier VM stopped this batch. Resolve it and resubmit untouched VMs. |
 | SA-RESIZE-39 | All refused. Correct the listed causes before requesting again. |
+| RESIZE-OFF | VM resize is off on this portal (`portal_vm_resize_enabled` is false). Ask the portal admin to set it to true after the set-up steps. |
 | SA-RESIZE-40 | Direct or generic launch blocked. Start VM resizes from VI & NetApp › Right-sizing. |
 | SA-RESIZE-41 | Missing Run permission on VM - resize (approved). Ask a portal admin to grant Run access. |
 | SA-RESIZE-42 | Action vm_resize, workflow, or report database unavailable. Check portal setup and the Report database credential. |

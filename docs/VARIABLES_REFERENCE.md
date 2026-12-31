@@ -2445,6 +2445,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_approvers` | `[]` | who may approve or deny on /portal/approvals; [] = nobody (AAP's own page still works) |
 | `portal_launches_per_hour` | `20` | one person's launches in an hour, at most |
 | `portal_vm_deploy_placement_template` | `"VM - deploy placement change"` | AAP job that checks and records a placement before approval |
+| `portal_vm_resize_enabled` | `false` | 1.208.0: true turns on VM resize requests (Right-sizing > Request resize). false: the button shows disabled with "Not enabled" and the reason. Needs the VM - resize (approved) workflow. |
 | `portal_allow_self_approval` | `false` | true = an approver may approve or deny a run they started themselves |
 | `portal_access_allow_self_grant` | `false` | 1.154.0: deploy-only setting (set in all.yml + Site portal - deploy); when false, a live grant never gives Run or Approve to the admin who created it (direct or via an AD group grant) |
 | `portal_approve_groups` | `"{{ portal_approver_groups \| default([]) }}"` | Group access from AD (each person still needs a verified card). A group's name (cn or sAMAccountName) or DN; members of nested groups count, a disabled account never. Read over LDAP with the "LDAP Bind Account" credential on this job's template (portal_ldap_vars), every portal_ad_groups_seconds, kept. AD not read: onl… (all of it: the role file) |
