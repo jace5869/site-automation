@@ -202,6 +202,7 @@
     "PORTAL_VM_DEPLOY_PLACEMENT_TEMPLATE": "VM - deploy placement change",
     "PORTAL_VM_METRICS_SUMMARY_DAYS": "400",
     "PORTAL_VM_PROTECTED": "[]",
+    "PORTAL_VM_RESIZE_ENABLED": "False",
     "PORTAL_VM_RESIZE_MAX": "10",
     "PORTAL_VM_RESIZE_PARTNER_GROUPS": "[]",
     "PORTAL_VM_RESIZE_WORKFLOW": "VM - resize (approved)",

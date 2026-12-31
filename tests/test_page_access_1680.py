@@ -489,6 +489,7 @@ class PageAccess(unittest.TestCase):
         not_set_up = {"/api/ops/resize"}           # 1.208.0: allowed, returns 503 when vm_resize action is not configured
         posts = {"/api/wall/feedback": {"area": sp.FEEDBACK_AREAS[0][0], "text": "Test feedback"}, "/api/ops/action": {}}
         self.cfg.ops_actions = True
+        self.cfg.vm_resize_policy["enabled"] = True    # off by default: 403 for everyone, which says nothing about the page right
         self.portal.launch_ops_action = Mock(return_value=(200, {}))
         for key, page in access.PAGES.items():
             person = PERSON
