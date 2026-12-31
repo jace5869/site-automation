@@ -183,6 +183,7 @@ class Run:
         self.condition = threading.Condition()
         self.events = [("started", self.info)]
         self.done = self.stopped = False
+        self.cause = None        # the error behind this run's ACT-R11: never in events, only for a portal admin's stream
 
     def emit(self, event, data):
         with self.condition:
@@ -194,8 +195,8 @@ class Run:
                 self.events.append((event, data))
                 self.condition.notify_all()
 
-    def stream(self, emit, admin_error=None):
-        """admin_error: only given for a portal admin's own connection - adds the error behind ACT-R11 to it."""
+    def stream(self, emit, admin=False):
+        """admin: this connection is a portal admin's - it also gets the error behind ACT-R11."""
         index = 0
         while True:
             with self.condition:
@@ -206,8 +207,8 @@ class Run:
                 batch = self.events[index:]
                 index += len(batch)
             for event, data in batch:
-                if event == "error" and admin_error and data.get("code") == "ACT-R11":
-                    data = dict(data, admin_error=admin_error(self.number))
+                if event == "error" and admin and data.get("code") == "ACT-R11":
+                    data = dict(data, admin_error=self.cause)
                 emit(event, data)
             if not batch:
                 emit("heartbeat", {})
@@ -221,10 +222,13 @@ class Reviews:
         self.runs = {}
         self.db_errors = {}      # number -> the error behind its last ACT-R11; in memory, handed to portal admins only
 
-    def _keep_error(self, num, step, exc):
+    def _keep_error(self, num, step, exc, run=None):
+        cause = dict(at=ds.utc_now(), step=step, text=admin_text(exc))
+        if run:
+            run.cause = cause
         with self.lock:
             self.db_errors.pop(num, None)
-            self.db_errors[num] = dict(at=ds.utc_now(), step=step, text=admin_text(exc))
+            self.db_errors[num] = cause
             while len(self.db_errors) > 200:
                 del self.db_errors[next(iter(self.db_errors))]
 
@@ -389,7 +393,7 @@ class Reviews:
                     self.store.review_parts(run.number, run.rid, len(parts))
                 except Exception as exc:
                     error = STORE_ERROR
-                    self._keep_error(run.number, "saving the number of parts", exc)
+                    self._keep_error(run.number, "saving the number of parts", exc, run)
                     raise
                 answers = {}
                 for part in parts:
@@ -452,7 +456,7 @@ class Reviews:
                         run.emit("result", dict(review=review, act_outdated=outdated))
                 except Exception as exc:
                     error = STORE_ERROR
-                    self._keep_error(run.number, "saving the review", exc)
+                    self._keep_error(run.number, "saving the review", exc, run)
                     facts = _failure(error, exc, length, "ACT_MAX_TOKENS" in opts.env and calls > 0)
                     self._log_failure(run.number, facts)
                     coverage.update(facts)

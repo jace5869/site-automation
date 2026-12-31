@@ -1150,10 +1150,11 @@ assert.equal(reviewSources(doc), "TAP");
 
     def test_real_database_error_on_a_shared_live_view(self):
         run = sp.live_review.Run(NUM, WRITER, "manual")
+        run.cause = {"text": "db " + NUM}
         run.emit("error", dict(error=sp.live_review.STORE_ERROR, code="ACT-R11"))
         seen = {}
-        for who, lookup in (("reader", None), ("admin", lambda num: dict(text="db " + num))):
-            run.stream(lambda event, data: seen.setdefault(who, []).append(data), lookup)
+        for who, admin in (("reader", False), ("admin", True)):
+            run.stream(lambda event, data: seen.setdefault(who, []).append(data), admin)
         self.assertNotIn("admin_error", seen["reader"][-1])
         self.assertEqual(seen["admin"][-1]["admin_error"], {"text": "db " + NUM})
         self.assertNotIn("admin_error", run.events[-1][1])

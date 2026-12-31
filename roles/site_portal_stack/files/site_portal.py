@@ -11413,7 +11413,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     run = portal.reviews.attach(live[1])
                     if not run:
                         return self._send(404, {"error": "Review ended. Reload the demand."})
-                    return run.stream(self._event_stream(), portal.reviews.admin_error if cfg.admin_allowed(cn) else None)
+                    return run.stream(self._event_stream(), admin=cfg.admin_allowed(cn))
                 if path == "/api/demands":
                     try:
                         qs = urllib.parse.parse_qs(u.query, keep_blank_values=True)
@@ -13459,7 +13459,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             if admin and str(run.get("error", "")).startswith("ACT-R11"):
                                 run = dict(run, admin_error=portal.reviews.admin_error(num.upper()))
                             return self._send(code, run)
-                        return run.stream(self._event_stream(), portal.reviews.admin_error if admin else None)
+                        return run.stream(self._event_stream(), admin=admin)
                     if action == "act-decide":
                         num = num.upper()
                         code, out = demands.decide_review(num, body, cn)
