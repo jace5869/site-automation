@@ -31,7 +31,8 @@ How a host finds its node:
 | `sw_node_action` | `unmanage` | Set a window or select `remanage` to end it. |
 | `sw_node_duration` | `1h` | Choose `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `24h`, `72h` or `until_remanage`. Applies to unmanage. |
 | `sw_node_reason` | empty | Required. The survey accepts 200 characters. |
-| `solarwinds_manage_reason_to` | `"off"` | Keep the reason in AAP. Set `"note"` to add a node note on unmanage and remove this job's notes on re-manage. |
+| `solarwinds_manage_reason_to` | `"off"` | Keep the reason in AAP. Set `"note"` for node notes or `"property"` for a node custom property. |
+| `solarwinds_manage_reason_property` | empty | Node custom property name (e.g. `UnmanageReason`) when `solarwinds_manage_reason_to` is `"property"`. |
 | `sw_node_dry_run` | `true` | Preview the changes. |
 | `sw_node_max_hosts` | `50` | Maximum combined host count. |
 | `sw_node_forever_days` | `3650` | Days to use for `until_remanage`. SWIS requires an end time. |
@@ -68,6 +69,33 @@ A missing note leaves the host and job results unchanged.
 **This has not yet been tested against a real SolarWinds server.** Run it once on one host and look at the node.
 No AAP set-up job is needed. To keep the reason in AAP only, set `solarwinds_manage_reason_to: "off"`.
 
+### Writing the reason to a node custom property
+
+Set `solarwinds_manage_reason_to: "property"` and `solarwinds_manage_reason_property: "UnmanageReason"`
+to store the reason on each node instead of in node notes.
+
+To set it up:
+1. In the SolarWinds web console (**Settings > All Settings > Manage Custom Properties**), create a **Text**
+   custom property on **Nodes** (for example `UnmanageReason`, up to 500 characters).
+2. Confirm the **SolarWinds (manage nodes)** account has **Allow Node Management Rights** (no separate
+   note permission is required).
+3. Set `solarwinds_manage_reason_to: "property"` and `solarwinds_manage_reason_property: "UnmanageReason"`
+   in the template's Variables box or `group_vars/all.yml`, then test once on one host.
+
+After all hosts finish, unmanage reads the node's `NodeID`, `Uri` and property once, then writes the
+same `Unmanaged until ...: <reason>` text (capped at 500 characters) to confirmed windows only. Any
+previous text in the property is overwritten because the node was managed; the old text (cleaned and
+capped at 500 characters) is recorded in the row as `; replaced earlier text: "..."`. The job reads the
+property back once: a match, or a shorter text of at least the `Unmanaged until ...: ` prefix, counts as
+`written`; anything else counts as `unknown`.
+
+Re-manage reads the property once for each node SolarWinds confirms is managed and clears it (`""`) only
+when it starts with this job's `Unmanaged until ... by AAP job...: ` prefix. Text typed by a person is
+left untouched and reported. Dry runs and Check mode show `would write the reason to UnmanageReason` or
+`would clear this job's reason from UnmanageReason` without writing. Both actions print a summary line
+(`Reason property UnmanageReason: ...`). A property error never fails the host and never prints a URI,
+credential or HTTP body. HTTP 400 is reported as refused; other errors are reported as `unknown`.
+
 ### Pick list
 
 **SolarWinds - refresh node pick list** (`playbooks/solarwinds_pick_refresh.yml`) is a read-only scheduled job that
@@ -103,7 +131,7 @@ After a successful call the node is read again:
 - Remanage: UnManaged must be false. Orion may keep the old window's dates, so they do not decide.
 - Another state fails the host (SA-SWNODE-06). A failed read: done, with "the read-back failed".
 
-The job uses Orion.Nodes Unmanage and Remanage for windows and optionally creates Orion.NodeNotes. The reports' read-only credential is never used.
+The job uses Orion.Nodes Unmanage and Remanage for windows, optionally creates Orion.NodeNotes, and optionally updates Orion.Nodes CustomProperties. The reports' read-only credential is never used.
 
 ### No SolarWinds login reached the job
 
@@ -175,8 +203,9 @@ The artifact is written before a failed host fails the job. A refused request st
 | SA-SWNODE-07 | The cluster could not be read. | Check the cluster name and VMware vCenter credential. |
 | SA-SWNODE-08 | SolarWinds login (address, user name or password) did not reach the job. | Use a credential whose type has the Injector configuration in aap/credential_types/solarwinds_manage.yml, with those fields filled. |
 | SA-SWNODE-09 | A note was refused or its state is unknown. The account may lack rights to manage nodes, this SolarWinds may not support creating notes, or the reply may be missing or unclear. | Check the node's notes and the account's rights. Set `solarwinds_manage_reason_to: "off"` to keep the reason in the AAP job only. |
-| SA-SWNODE-10 | Invalid reason setting. The job stopped before contacting SolarWinds. | Set `solarwinds_manage_reason_to` to `"off"` or `"note"` and run the job again. |
+| SA-SWNODE-10 | Invalid reason setting. The job stopped before contacting SolarWinds. | Set `solarwinds_manage_reason_to` to `"off"`, `"note"` or `"property"` (with a valid `solarwinds_manage_reason_property` name, matching `[A-Za-z_][A-Za-z0-9_]{0,127}`) and run the job again. |
 | SA-SWNODE-11 | Reason notes could not be read or removed. The host result stays the same. | Check the node's notes and the account's rights to read and delete them. |
+| SA-SWNODE-12 | Node custom property was not written or not cleared, or its state is unknown. The host result stays the same. | Check that the node custom property exists, is a text property and that the account has node management rights (Allow Node Management Rights). |
 | SA-HOSTMM-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
 | SA-HOSTMM-02 | Host or cluster missing or ambiguous, or cluster membership changed. | Check the inventory name and use a unique host or cluster. |
 | SA-HOSTMM-03 | Host disconnected. | Reconnect the host in vCenter. |

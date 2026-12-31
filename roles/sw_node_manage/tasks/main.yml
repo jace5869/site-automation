@@ -1,8 +1,14 @@
 ---
 - name: Check the reason setting
   ansible.builtin.assert:
-    that: solarwinds_manage_reason_to in ['off', 'note']
-    fail_msg: 'SA-SWNODE-10: set solarwinds_manage_reason_to to "off" or "note".'
+    that:
+      - solarwinds_manage_reason_to is string
+      - solarwinds_manage_reason_to in ['off', 'note', 'property']
+      - >-
+        solarwinds_manage_reason_to != 'property'
+        or (solarwinds_manage_reason_property is string
+            and (solarwinds_manage_reason_property is regex('^[A-Za-z_][A-Za-z0-9_]{0,127}\\Z')))
+    fail_msg: 'SA-SWNODE-10: set solarwinds_manage_reason_to to "off", "note" or "property" (with a valid solarwinds_manage_reason_property name).'
     quiet: true
 
 - name: Collect picked SolarWinds nodes
@@ -44,6 +50,7 @@
     action: "{{ sw_node_action }}"
     duration: "{{ sw_node_duration }}"
     reason_to: "{{ solarwinds_manage_reason_to }}"
+    reason_property: "{{ solarwinds_manage_reason_property }}"
     job_id: "{{ ops_record.job_id }}"
     reason: "{{ sw_node_reason }}"
     check: "{{ ops_record.dry_run }}"
