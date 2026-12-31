@@ -5259,6 +5259,8 @@ class Portal(object):
         return (job.get("artifacts") or {}).get("podman_result")
 
     def _may_restore_resize(self, cn):
+        if not (getattr(self.cfg, "vm_resize_policy", None) or {}).get("enabled"):
+            return False
         action = self.actions.get("vm_resize")
         if not (cn and self.cfg.operations and action and template_allowed(self.cfg, cn, action)):
             return False
@@ -6385,6 +6387,12 @@ class Portal(object):
                                 if ap.get("template_key") else {}, "approve", ap.get("template_key", "")):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "approval": aid, "decision": decision, "why": "no approval grant"})
             return 403, {"error": approve_refusal(self.cfg, cn)}
+        policy = getattr(self.cfg, "vm_resize_policy", None) or {}
+        if decision == "approve" and not policy.get("enabled") and (
+                ap.get("action") == "vm_resize" or str(ap.get("workflow") or "") in ("VM - resize (approved)", policy.get("workflow_name"))):
+            # 1.208.0: switched off while a request waits - it can be denied, not approved
+            self.log.add({"event": "refused", "user": cn, "ip": ip, "approval": aid, "decision": decision, "why": "RESIZE-OFF"})
+            return 403, dict(RESIZE_OFF_ERROR)
         code, data = self.aap.call("POST", "workflow_approvals/%d/%s/" % (aid, decision), {})
         with self.pend_lock:
             self.pend = None                            # 1.92.0 review: taken or not, the next look reads AAP again
@@ -11812,12 +11820,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     exclude_vms=exclude_vms,
                 )
                 doc["resize"] = {"enabled": False}
-                if ops_resize is not None and doc.get("state") == "ok" and rs_reader.connect is not None and "vm_resize" in portal.actions:
+                if not (cfg.vm_resize_policy or {}).get("enabled"):
+                    # 1.208.0: off - everyone who may open the tab sees the button, disabled, and why (also before the job is set up)
+                    doc["resize"] = {"enabled": False, "gated": True, "reason": RESIZE_OFF_REASON}
+                elif ops_resize is not None and doc.get("state") == "ok" and rs_reader.connect is not None and "vm_resize" in portal.actions:
                     rz_act = portal.actions["vm_resize"]
-                    if not (cfg.vm_resize_policy or {}).get("enabled"):
-                        # 1.208.0: off - everyone who may open the tab sees the button, disabled, and why
-                        doc["resize"] = {"enabled": False, "gated": True, "reason": RESIZE_OFF_REASON}
-                    elif template_allowed(cfg, cn, rz_act):
+                    if template_allowed(cfg, cn, rz_act):
                         try:
                             rz_tid, rz_off = portal.state("vm_resize", rz_act)
                         except Exception:
