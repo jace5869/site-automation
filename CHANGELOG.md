@@ -14,6 +14,8 @@
   `solarwinds_manage_reason_property`. Re-manage clears it. Untested on a real SolarWinds: try one node first.
 - **Right-sizing and databases:** a guest that holds its memory on purpose (SQL Server with a fixed maximum)
   is no longer called too big or too small. Check its memory in the guest.
+- **Demands: the real database error behind `ACT-R11`.** Portal admins see it under the message. Everyone else still sees
+  the short message.
 - **Right-sizing shows names in full**, counts VMs per **History** choice and explains **Which history should I use?**
 
 **To set up: run Site portal - deploy**, then the right-sizing report once. Only for the SolarWinds reason: the two settings above.

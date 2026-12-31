@@ -1836,9 +1836,10 @@
     reviewClock();
   }
 
-  function finishReview(run, review, last, outdated) {
+  function finishReview(run, review, last, outdated, adminError) {
     if (state.reviewRun !== run) return;
     var doc = state.detail;
+    doc.act_admin_error = adminError || null;
     state.reviewRun = null;
     doc.act_live = null;
     doc.act_last_run = last;
@@ -1880,7 +1881,11 @@
         if (state.reviewRun === run) { state.reviewRun = null; loadDetail(num); }
         return;
       }
-      if (!res.ok) throw new Error((await res.json()).error || "HTTP " + res.status);
+      if (!res.ok) {
+        var refused = await res.json(), fault = new Error(refused.error || "HTTP " + res.status);
+        fault.adminError = refused.admin_error;
+        throw fault;
+      }
       await window.askActStream.stream(res, function (event, data) {
         if (state.reviewRun !== run || run.stopping) return;
         if (event === "started") {
@@ -1900,11 +1905,11 @@
           if (tally) tally.textContent = reviewTally(run);
         } else if (event === "result") finishReview(run, data.review, null, data.act_outdated);
         else if (event === "error") finishReview(run, null, {status: data.stopped ? "stopped" : "failed",
-          code: data.code, error: data.error, by: data.by, at: new Date().toISOString()});
+          code: data.code, error: data.error, by: data.by, at: new Date().toISOString()}, null, data.admin_error);
       });
       if (state.reviewRun === run && !run.stopping) throw new Error("Review connection interrupted.");
     } catch (err) {
-      if (!run.stopping) finishReview(run, null, {status: "failed", code: "ACT", error: err.message});
+      if (!run.stopping) finishReview(run, null, {status: "failed", code: "ACT", error: err.message}, null, err.adminError);
     }
   }
 
@@ -2036,6 +2041,9 @@
       banner += '<div role="status">Stopped by ' + (last.by === ME ? "you" : esc(displayName(last.by))) +
         " " + esc(fmtHHMM(last.at)) + (r ? " - last review kept" : "") + "</div>";
     }
+    var cause = live ? null : doc.act_admin_error;     // the portal sends it to its admins only
+    if (cause) banner += '<div class="ar-cause"><b>Only admins see this</b> · <time>' + esc(fmtDateTime(cause.at)) +
+      "</time> · while " + esc(cause.step) + "<code>" + esc(cause.text) + "</code></div>";
     if (state.canWrite) {
       action = live ? btn("Stop", "act-stop") : btn(failed ? "Retry" : r ? "Run again" : "Run ACT review", "act-run", "", "dm-primary");
       if ((!live && doc.act_blocked) || (live && !live.run_id)) action = action.replace("<button ", "<button disabled ");
