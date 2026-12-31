@@ -40,9 +40,6 @@
 ## e.g. [AAP01, VCSA01, DC*] (* and ? allowed)
 # vmware_protected_vms: []
 
-## seconds to connect
-# vm_metrics_db_timeout: 10
-
 ## Workflow 55. The job checks the workflow name in AAP.
 # vm_resize_workflow_name: "VM - resize (approved)"
 
@@ -72,18 +69,6 @@
 
 ## never these VMs (names; * and ? allowed)
 # vm_rightsize_exclude: []
-
-## never fewer vCPUs than this
-# vm_rightsize_min_vcpus: 2
-
-## ... for Windows
-# vm_rightsize_min_vcpus_windows: 2
-
-## never less memory than this (GB)
-# vm_rightsize_min_mem_gb: 2
-
-## ... for Windows
-# vm_rightsize_min_mem_gb_windows: 4
 
 # ---- site_exclude --------------------------------------------------------------------------------
 ## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of

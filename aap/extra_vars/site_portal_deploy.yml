@@ -1074,8 +1074,23 @@ portal_public_url: https://stigman.example.mil/portal/
 ## [vc01.yoursite.mil, vc02.yoursite.mil]
 # vmware_vcenters: []
 
+## e.g. [AAP01, VCSA01, DC*] (* and ? allowed)
+# vmware_protected_vms: []
+
 ## remove older rows including any points (0 = never)
 # vm_metrics_summary_days: 400
+
+## Workflow 55. The job checks the workflow name in AAP.
+# vm_resize_workflow_name: "VM - resize (approved)"
+
+## maximum selected per request, up to 10
+# vm_resize_max: 10
+
+## e.g. [[app01, app02]] or pairs of VM instance UUIDs
+# vm_resize_partner_groups: []
+
+## never these VMs (names; * and ? allowed)
+# vm_rightsize_exclude: []
 
 ## high CPU threshold for p95 and sustained runs of 3 or more 5-minute values
 # vm_rightsize_cpu_high_pct: 85
@@ -1083,8 +1098,20 @@ portal_public_url: https://stigman.example.mil/portal/
 ## CPU ready (waiting for a physical CPU, per vCPU) at this or more is said
 # vm_rightsize_ready_warn_pct: 5
 
+## never fewer vCPUs than this
+# vm_rightsize_min_vcpus: 2
+
+## ... for Windows
+# vm_rightsize_min_vcpus_windows: 2
+
 ## active memory at this % or more of what the VM has = too small
 # vm_rightsize_mem_high_pct: 90
+
+## never less memory than this (GB)
+# vm_rightsize_min_mem_gb: 2
+
+## ... for Windows
+# vm_rightsize_min_mem_gb_windows: 4
 
 ## memory ballooned or swapped by the host at this many MB or more (its busiest average) is said
 # vm_rightsize_taken_mb: 100

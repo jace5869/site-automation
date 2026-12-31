@@ -100,6 +100,13 @@
     "pdf": "Site-Automation-VM-Deploy-Guide.pdf"
   },
   {
+    "slug": "vm-resize",
+    "file": "VM_RESIZE.md",
+    "title": "Resize VMs with approval",
+    "lead": "Change vCPU and memory from the Right-sizing tab after an approval.",
+    "area": "VMware"
+  },
+  {
     "slug": "vm-outage-watch",
     "file": "VM_OUTAGE_WATCH.md",
     "title": "VM outage watch",

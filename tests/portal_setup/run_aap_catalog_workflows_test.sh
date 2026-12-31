@@ -31,7 +31,8 @@ kinds = [("machine", "Linux machine", "Machine"), ("machine_windows", "Windows m
          ("stigman_api_writer", "STIG Manager writer", "STIG Manager API (writer)"), ("stigman_db", "STIG Manager database", "STIG Manager database"),
          ("act_model_key", "ACT model key", "ACT model key"), ("servicenow", "ServiceNow API", "ServiceNow API"),
          ("vmware", "vCenter", "VMware vCenter"), ("horizon", "Horizon API", "Horizon API"), ("panos", "PAN-OS API", "Palo Alto PAN-OS API"),
-         ("tls_certificate", "TLS certificate", "TLS certificate")]
+         ("tls_certificate", "TLS certificate", "TLS certificate"),
+         ("report_db_reader", "Report database (reader)", "Report database (reader)")]   # 1.208.0: VM - resize - check
 creds = [{"id": 10 + i, "name": n, "organization": 1, "credential_type": 100 + i, "inputs": {"password": "SECRET-PW-%d" % i},
           "summary_fields": {"credential_type": {"id": 100 + i, "name": t}}} for i, (k, n, t) in enumerate(kinds)]
 s = {"next": 1000, "organizations": [{"id": 1, "name": "Default"}],
