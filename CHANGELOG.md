@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.208.1 — 2026-12-31
+
+- **Ask ACT on VI & NetApp** now explains terms and answers questions such as “How do I turn on HA?”
+  with checks and numbered steps. The model gives general guidance. ACT makes no changes.
+  You can still narrow your last live list after asking for help.
+- **Expand opens with your volume, LUN or datastore selected.** Before, a problem or an aggregate could open the
+  empty form. Each LUN now has its own **Expand**, a volume with several LUNs asks which one,
+  and **Expand not offered** says why instead of a missing button.
+
+**To set up: run Site portal - deploy**.
+
 ## 1.208.0 — 2026-12-31
 
 - **Resize VMs with an approval.** On **VI & NetApp > Right-sizing**, tick up to 10 VMs and click **Request resize ›**.

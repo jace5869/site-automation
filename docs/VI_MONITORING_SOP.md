@@ -175,15 +175,17 @@ Open **Operations** > **VI & NetApp**.
 
 ### Ask ACT
 
-1. Click **Ask ACT about this** in problem or item details. Check the suggested question. For a problem, editing the question drops the link to that problem. Other items usually supply only text. Expand **What is sent** to preview the request.
-2. Click **Send**, press Enter or pick a suggestion. Shift+Enter starts a new line. **■ Stop** requests cancellation.
-3. Under **Questions**, click an earlier question to revisit it. For saved answers, click the clock icon (tooltip **Conversation history**) and expand a question. Choose **Back to chat** to return.
-4. **Follow-ups use** shows what the next question builds on. **Start over** clears this conversation so you can begin a new topic.
+Ask “What is HA?” for an explanation or “How do I turn on HA?” for general steps. Check your version first. “Only in SITEA” still narrows your last live list.
+
+1. Click **Ask ACT about this** in item details. Editing a problem question drops its link. Preview **What is sent**.
+2. Pick a suggestion, click **Send** or press Enter. Shift+Enter adds a line. **■ Stop** requests cancellation.
+3. Revisit **Questions** or expand a saved question under **Conversation history** (clock). Click **Back to chat**.
+4. **Follow-ups use** shows the current topic. **Start over** clears the conversation.
 
 ### Work with an answer
 
 1. Click a heading to sort. After ten rows, click **Show more (N more)** for the rest. Click **×** (**Remove filter: [label]**) to rerun without that filter.
-2. **Copy** copies the answer text and rows. **Download CSV** saves the results as a file. **Show these on VI & NetApp** marks the matching rows on the page, and **Clear** removes the marks.
+2. **Copy** copies numbered steps or table rows. **Download CSV** saves the results as a file. **Show these on VI & NetApp** marks the matching rows on the page, and **Clear** removes the marks.
 3. Rate the answer with **Helpful** or **Not helpful**.
 4. On a job card, use **Last report** (with the report time when known) or **Fill in the Run form** when offered. ACT never starts jobs. If needed, click **Ask for access**, then **Send request**.
 
@@ -271,11 +273,11 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 1. If **Old VM snapshots** appears under **Needs attention**, check the age and size. VM snapshots live on datastores. Use the VM - snapshot report for details.
 2. NetApp snapshots live inside volumes. Once they use more than 100% of the **snap reserve**, they take up data space. The **NetApp snapshots page** link below **Replication** lists NetApp snapshots.
-3. Aggregate details also offer general cleanup and expand links. On a problem, check that each link points at the right target.
+3. Aggregate details also offer cleanup, and **Expand** with a list of their volumes. On a problem, check that each link points at the right target.
 
 ### Expand a volume
 
-1. Check the pool's free space and its **Expand limit** when shown. Open the volume or matched datastore. Click **Expand: run NetApp - expand volume** if available. The link needs **Run**, fresh data, an unblocked aggregate and exactly one matching job choice.
+1. Check the pool's free space and its **Expand limit** when shown. Open the volume or datastore and click **Expand**. The form opens with it selected. Several LUNs: pick one, or use **Expand** on its row. **Expand not offered** gives the reason. Expanding needs **Run**.
 2. In **Actions** > **Confirm**, check the volume and size. Leave **Job type** at **Check - the plan only, nothing is changed** and click **Run**.
 3. Read the plan. To apply it, open the form again, choose **Run - the job does its work** if it is offered, check the values and click **Run**. There is no workflow approval.
 4. Follow the job status. When it is done, refresh and check the volume size, the pool's free space and the datastore's capacity.
@@ -416,6 +418,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.208.1 | 2026-12-31 | Ask ACT explains terms and steps | 5 |
 | 1.208.0 | 2026-12-31 | Request resize | 8 |
 | 1.207.0 | 2026-12-31 | VM history | 1, 2 |
 | 1.206.0 | 2026-12-31 | None | None |

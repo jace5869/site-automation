@@ -8,6 +8,10 @@ One web place for the reports and what people may start from them. People open i
   unknown areas are ignored.
 - [**Ask ACT**](PORTAL_ASK_ACT.md) lets readers ask about a report or a container with **Alt+A** (Demands use ACT review). Review the masked evidence and follow citations to the source.
 
+  On **VI & NetApp**, ask “What is HA?” for an explanation or “How do I turn on HA?” for checks and numbered steps.
+  The model gives general guidance for vSphere, ESXi, vCenter, NetApp ONTAP and the page. Check your version before acting.
+  ACT makes no changes. A follow-up like “only in SITEA” still narrows your last live list.
+
   On screens wider than 950 px you can move the Ask ACT window by dragging its title bar, resize it from the bottom-right corner, and drag the divider between the question list and the answers (on screens wider than 1100 px). With focus on any grip, arrow keys move or resize in 16 px steps (Shift for 64 px). The browser remembers the place, size and list width; choose **Reset window** in the title bar or double-click the title bar to put everything back.
 - **Actions**: a report's button opens a confirm page with the values filled in. The person presses **Run**, and AAP
   runs the workflow or job template behind it. Only the actions you list exist.
@@ -50,8 +54,8 @@ job. While it is off, the list says so.
 
 Open the source for evidence. **Troubleshoot** fills in the host and, when the survey asks, the problem area.
 **Renew** opens the platform's request form. Follow the instructions on certificates renewed by hand. **Copy** only copies text.
-The standard VMware renewal job covers **all due certificates**. **Expand** opens the current volume choice
-in Check mode. **NetApp snapshots** narrows the list to that cluster and volume. Use **Clear filter** to see
+The standard VMware renewal job covers **all due certificates**. **Expand** on a volume, LUN or datastore
+opens the form in Check mode with that item selected. Several LUNs give a pick list. If it is not offered, the sheet says why. **NetApp snapshots** narrows the list to that cluster and volume. Use **Clear filter** to see
 the full list. Opening any of these links leaves the decision to run a job with you.
 
 **Actions** is the default at `/portal/`. To open **To fix** there instead, choose **Start** under

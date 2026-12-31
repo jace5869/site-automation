@@ -1715,6 +1715,40 @@
       return box;
     }
 
+    function renderHowto(parent, {howto, note}) {
+      const reply = el("div", "ask-reply ask-plain");
+      const lines = [];
+      if (howto.title) {
+        const title = el("div", "");
+        title.append(el("strong", "", howto.title));
+        reply.append(title);
+        lines.push(howto.title);
+      }
+      if (howto.answer) {
+        reply.append(el("p", "", howto.answer));
+        lines.push(howto.answer);
+      }
+      for (const [label, items, numbered] of [["Check first", howto.before], ["Steps", howto.steps, true], ["Then check", howto.after]]) {
+        if (!Array.isArray(items) || !items.length) continue;
+        const list = el(numbered ? "ol" : "ul", "");
+        lines.push("", label);
+        items.forEach((text, i) => {
+          list.append(el("li", "", text));
+          lines.push((numbered ? (i + 1) + ". " : "- ") + text);
+        });
+        reply.append(el("strong", "", label), list);
+      }
+      reply.append(el("div", "ask-muted", note));
+      lines.push("", note);
+      const acts = el("div", "ask-actions");
+      const copy = button("Copy", async () => {
+        try { await navigator.clipboard.writeText(lines.join("\n")); copy.textContent = "Copied"; }
+        catch { copy.textContent = "Copy unavailable"; }
+      }, "", "copy");
+      acts.append(copy);
+      parent.append(reply, acts);
+    }
+
     function renderTurn(turn) {
       const card = el("div", "ask-turn");
       card.append(el("div", "ask-query", turn.question || ""));
@@ -1727,7 +1761,8 @@
       if (turn.read_at) metaLine.push("read " + turn.read_at);
       if (turn.has_stale) metaLine.push("stale source");
       if (metaLine.length) card.append(el("div", "ask-meta-line", metaLine.join(" · ")));
-      if (turn.sentence) card.append(el("div", "ask-reply", turn.sentence));
+      if (turn.howto) renderHowto(card, turn);
+      else if (turn.sentence) card.append(el("div", "ask-reply", turn.sentence));
 
       if (turn.chips && turn.chips.length) {
         const chipBar = el("div", "ask-chip-bar");
@@ -1936,7 +1971,7 @@
 
     function pushTurn(data) {
       state.turns.push(data);
-      if (data.reading && !data.error) {
+      if (!data.howto && data.reading && !data.error) {
         state.lastReading = data.reading;
         state.lastSummary = data.reading.ask_key ? data.question : (data.chips || []).map(c => c.label).join(", ") || data.title || "";
       }
@@ -2077,14 +2112,17 @@
         for (const it of items) {
           const det = el("details", "ask-entry");
           det.append(el("summary", "", it.question || ""), el("small", "", it.at || ""));
-          let parsedTbl = null;
+          let parsedTbl = null, guidance = null;
           if (typeof it.answer === "string" && it.answer.trim().startsWith("{")) {
             try {
               const obj = JSON.parse(it.answer);
+              if (obj?.kind === "howto" && obj.howto) guidance = obj;
               if (obj && obj.kind === "table" && Array.isArray(obj.columns) && Array.isArray(obj.rows)) parsedTbl = obj;
             } catch {}
           }
-          if (parsedTbl) {
+          if (guidance) {
+            renderHowto(det, guidance);
+          } else if (parsedTbl) {
             if (parsedTbl.sentence) det.append(el("div", "ask-reply", parsedTbl.sentence));
             const tblBox = el("div", "ask-tbl-box");
             if (parsedTbl.title) tblBox.append(el("div", "ask-tbl-hd", parsedTbl.title + (parsedTbl.total != null ? " (" + parsedTbl.total + ")" : "")));

@@ -1538,7 +1538,24 @@
   }
   // Only what the server matched to this one volume, for a person who may open it.
   function volLinks(v) {
-    return (v && v.expand_href ? ["expand"] : []).concat(v && v.snapshots_href ? ["snapshots"] : []);
+    return (v && (v.expand_href || v.expand_options || v.expand_why) ? ["expand"] : []).concat(v && v.snapshots_href ? ["snapshots"] : []);
+  }
+  // The form opens with this item selected. Several LUNs: the person picks one. Neither: say why, never an empty form.
+  function expandBtn(o, label) {
+    label = label || expandLabel();
+    if (o && o.expand_href) {
+      return el("a", "gl-btn sm", [label, el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+        href: safeHref(o.expand_href, expandHref()), "data-expand-link": "1", title: "Open the expand form with this one selected"
+      });
+    }
+    var opts = (o && o.expand_options) || [];
+    if (opts.length) {
+      var wrap = menu(el("button", "gl-btn sm", [label, el("span", "gl-chev", "\u25BE", {"aria-hidden": "true"})],
+        {type: "button", "data-expand-menu": "1", title: "Pick which one to expand"}), [{head: "Expand which one?"}].concat(opts));
+      wrap.classList.add("gl-expand-pick");
+      return wrap;
+    }
+    return o && o.expand_why ? el("span", "gl-muted gl-expand-why", null, {text: "Expand not offered: " + o.expand_why}) : null;
   }
   function actionRow(ctx) {
     var row = el("div", "gl-actions");
@@ -1557,9 +1574,8 @@
         bu.addEventListener("click", function () { ST.actForm = {host: ctx.hostFqdn, kind: "unmanage"}; ST.actMsg = null; refreshOpenSheet(); });
         row.appendChild(bu);
       } else if (k === "expand") {
-        row.appendChild(el("a", "gl-btn sm", [expandLabel(), el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
-          href: safeHref((ctx.volume || {}).expand_href, expandHref()), "data-expand-link": "1", title: "Open the NetApp volume expand form"
-        }));
+        var xb = expandBtn(ctx.expand || ctx.volume, ctx.expandLabel);
+        if (xb) row.appendChild(xb);
       } else if (k === "snapshots") {
         row.appendChild(el("a", "gl-btn sm", ["NetApp snapshots", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
           href: safeHref((ctx.volume || {}).snapshots_href, BASE + "ops/snapshots"), title: "Open NetApp snapshots page"
@@ -2789,7 +2805,9 @@
     var hostMatch = (c.kind === "host_down" || c.kind === "host_load") ? findHost(c.obj_id || c.obj_name) : null;
     body.push(actionRow({
       links: c.links || [],
-      volume: c.obj_kind === "vol" ? findVol(c.obj_id || c.obj_name) : c.snapshots_href || c.expand_href ? c : null,
+      volume: c.obj_kind === "vol" ? findVol(c.obj_id || c.obj_name) : c,
+      expand: c,
+      expandLabel: c.obj_kind === "ds" ? "Expand datastore" : "",
       what: c.title,
       askKey: c.ask_key,
       id: c.id,
@@ -3002,8 +3020,10 @@
     ]));
     body.push(el("section", "gl-sec", [h3("Problems on it"), problemsOn("ds", x.name, x.id)]));
     body.push(actionRow({
-      links: x.vol_id ? volLinks(volObj) : [],
+      links: volLinks({expand_href: x.expand_href, expand_options: x.expand_options, expand_why: x.expand_why, snapshots_href: x.vol_id && volObj && volObj.snapshots_href}),
       volume: volObj,
+      expand: x,
+      expandLabel: "Expand datastore",
       what: "datastore " + x.name,
       pinId: "ds:" + (x.id || x.name),
       shareLines: [(x.free_text || "?") + " free / " + (x.size_text || "?"), (x.vm_count || 0) + " VMs", x.days_text || ""]
@@ -3079,6 +3099,17 @@
       if (lunHit) lunHit.scrollIntoView({block: "center"});
     }
   }
+  // An aggregate itself does not grow here: pick one of its volumes or LUNs, fullest first.
+  function aggrExpand(a, vols) {
+    if (a.expand_blocked) return {expand_why: "the aggregate is over its limit"};
+    var opts = [];
+    vols.slice().sort(function (x, y) { return (isNum(y.pct) ? y.pct : -1) - (isNum(x.pct) ? x.pct : -1); }).forEach(function (v) {
+      if (v.expand_href) opts.push({label: v.name, sub: pctTxt(v.pct), href: v.expand_href});
+      else (v.expand_options || []).forEach(function (o) { opts.push({label: v.name + " \u00B7 " + o.label, sub: o.sub, href: o.href}); });
+    });
+    if (opts.length) return {expand_options: opts};
+    return vols.some(function (v) { return v.expand_why; }) ? {expand_why: "none of its volumes can be expanded now \u2014 open a volume to see why"} : null;
+  }
   function detailAggr(idOrName, tab, isRefresh) {
     var a = findAggr(idOrName);
     if (!a && hxMaybeFetchDetail("aggr", idOrName, tab, isRefresh)) return;
@@ -3105,6 +3136,7 @@
     body.push(el("section", "gl-sec", [h3("Problems on it"), problemsOn("aggr", a.name, a.id)]));
     body.push(actionRow({
       links: ["expand", "snapshots"],
+      expand: aggrExpand(a, vols),
       what: "aggregate " + a.cluster + ":" + a.name,
       pinId: "aggr:" + (a.id || a.name),
       shareLines: [sevOf(a.sev).word, (a.free_text || "?") + " free / " + (a.size_text || "?"), a.days_text || ""]
@@ -6384,6 +6416,8 @@
       {label: "Size", num: true, cls: "c2"},
       {label: "State", cls: "state"}
     ];
+    var canExpand = vis.concat(hid).some(function (l) { return l.expand_href; });
+    if (canExpand) cols.push({label: "Expand", cls: "gl-lun-x"});
     if (hasHide()) cols.push({label: canHide() ? "Hide" : "Hidden", cls: "hx-col"});
     function lunRow(l) {
       var lv = Object.assign({vol_id: v.id, vol: v.name, cluster: v.cluster, svm: v.svm, site: v.site}, l);
@@ -6400,6 +6434,7 @@
         ]),
         el("td", "num c2", l.size_text || "\u2014"),
         el("td", "state", stChip),
+        canExpand ? el("td", "gl-lun-x", l.expand_href ? expandBtn(l, "Expand") : el("span", "gl-muted", "Not offered", {title: l.expand_why || ""})) : null,
         hasHide() ? td("hx-col", hxRowCell("lun", lv)) : null
       ], {"data-vn-key": "lun:" + l.id + hxRowKey(l), "data-hx-lun-id": l.id});
     }

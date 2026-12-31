@@ -6,6 +6,7 @@ the To fix snapshot. Container headlines use only an already read inventory.
 from urllib.parse import urlencode
 
 import to_fix
+from ontap_keys import lun_rel
 
 
 def inventory_host(name, listing, site):
@@ -83,31 +84,73 @@ def container_headlines(doc):
 
 def volume_links(doc, shown, base):
     """Use only the current, UUID-checked Expand links from NetappLive.
-    A volume name alone is not unique. Never pick an arbitrary LUN."""
-    links = {}
+    Each volume, LUN and datastore gets its own: expand_href (exactly one list entry), expand_options (several LUNs:
+    the person picks) or expand_why. A volume name alone is not unique. Never pick an arbitrary LUN."""
+    entries = {}
     for v in (shown or {}).get("volumes", []):
-        key = (v.get("c"), v.get("svm"), v.get("v"))
-        links.setdefault(key, []).append(v.get("x") or [])
+        entries.setdefault((v.get("c"), v.get("svm"), v.get("v")), []).append(v)
 
-    def attach(row, v, allowed):
-        key = (v.get("cluster"), v.get("svm"), v.get("name"))
-        candidates = links.get(key, [])
-        if all(key) and "expand" in allowed and len(candidates) == 1 and len(candidates[0]) == 1:
-            row["expand_href"] = candidates[0][0]["href"]
-        if "snapshots" in allowed and key[0] and key[2]:
-            row["snapshots_href"] = base + "ops/snapshots?" + urlencode(dict(cluster=key[0], volume=key[2]))
+    def lun_of(e):
+        return lun_rel(e.get("lun"), e.get("v"))
 
+    def links(found):
+        """-> the fields for these list entries; one entry's link opens at once, several are a list to pick from"""
+        usable = [e for e in found if len(e.get("x") or []) == 1]
+        if len(found) == 1 and usable:
+            return {"expand_href": found[0]["x"][0]["href"]}
+        if usable:
+            return {"expand_options": [{"label": lun_of(e) or e["v"], "sub": "datastore " + e["ds"] if e.get("ds") else "",
+                                        "href": e["x"][0]["href"]} for e in usable]}
+        why = next((e["off"] for e in found if e.get("off")), "")
+        return {"expand_why": why or "not in the newest volume list - run NetApp - refresh volume list"}
+
+    me = set(doc.get("me", {}).get("links", []))
     na = doc.get("netapp", {})
-    blocked = {a["id"] for a in na.get("aggregates", []) if a.get("expand_blocked")}
+    blocked = {a["id"]: a for a in na.get("aggregates", []) if a.get("expand_blocked")}
+    volumes, stopped = {}, {}          # stopped: volume -> why nothing on it may grow now
     for v in na.get("volumes", []):
-        allowed = set(doc.get("me", {}).get("links", []))
-        if v.get("stale") or blocked.intersection(v.get("aggr_ids") or [v.get("aggr_id")]):
-            allowed.discard("expand")
-        attach(v, v, allowed)
+        key = (v.get("cluster"), v.get("svm"), v.get("name"))
+        volumes[v.get("id")] = v
+        if "snapshots" in me and key[0] and key[2]:
+            v["snapshots_href"] = base + "ops/snapshots?" + urlencode(dict(cluster=key[0], volume=key[2]))
+        if "expand" not in me or not all(key):
+            continue
+        full = next((blocked[i] for i in v.get("aggr_ids") or [v.get("aggr_id")] if i in blocked), None)
+        why = "the last NetApp read is old" if v.get("stale") else (
+            "aggregate %s is over the %s%% limit" % (full.get("name"), full.get("expand_max_pct")) if full else "")
+        if why:
+            stopped[key] = why
+        found = entries.get(key, [])
+        v.update({"expand_why": why} if why else links(found))
+        for lun in v.get("lun_rows") or []:
+            lun.update({"expand_why": why} if why else links([e for e in found if lun_of(e) == lun.get("name")]))
+    stores = {}
+    for d in doc.get("datastores", []):
+        stores[d.get("id")] = d
+        back, v = d.get("backed_by") or {}, volumes.get(d.get("vol_id"))
+        if "expand" not in me:
+            continue
+        key = (v.get("cluster"), v.get("svm"), v.get("name")) if v else ()
+        if not back.get("matched") or not v:
+            d["expand_why"] = "no NetApp volume found behind it"
+        elif key in stopped:
+            d["expand_why"] = stopped[key]
+        else:
+            lun = lun_rel(back.get("lun"), back.get("volume"))
+            d.update(links([e for e in entries.get(key, []) if lun_of(e) == lun]))
     for cause in doc.get("causes", []):
-        vols = cause["chain"].get("vols", [])
-        if len(vols) == 1:
-            attach(cause, vols[0], cause["links"])
+        vols = [(v.get("cluster"), v.get("svm"), v.get("name")) for v in cause["chain"].get("vols", [])]
+        if len(vols) == 1 and "snapshots" in cause["links"] and vols[0][0] and vols[0][2]:
+            cause["snapshots_href"] = base + "ops/snapshots?" + urlencode(dict(cluster=vols[0][0], volume=vols[0][2]))
+        if "expand" not in cause["links"]:
+            continue
+        store = stores.get(cause.get("obj_id")) if cause.get("obj_kind") == "ds" else None
+        if store:
+            cause.update((k, store[k]) for k in ("expand_href", "expand_options", "expand_why") if k in store)
+        else:
+            found = [e for key in vols if key not in stopped for e in entries.get(key, [])]
+            why = next((stopped[key] for key in vols if key in stopped), "")
+            cause.update({"expand_why": why} if why and not found else links(found))
     return doc
 
 

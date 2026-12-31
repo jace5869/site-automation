@@ -12217,17 +12217,23 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "request_item": {"kind": "page", "key": "page_ops", "label": "VI & NetApp"},
                 })
 
+            def _check_page(req, emit=None):
+                if req in allowed_pages:
+                    return True
+                lbl = portal_access.PAGES.get(req, {}).get("label", req)
+                denied = {
+                    "error": "This question requires access to the %s page." % lbl,
+                    "denied": True,
+                    "request_item": {"kind": "page", "key": "page_" + req, "label": lbl},
+                }
+                if emit:
+                    emit("error", denied)
+                else:
+                    self._send(403, denied)
+                return False
+
             def _check_right(q_obj):
-                req = ask_vmware.required_right(q_obj)
-                if req not in allowed_pages:
-                    lbl = portal_access.PAGES.get(req, {}).get("label", req)
-                    self._send(403, {
-                        "error": "This question requires access to the %s page." % lbl,
-                        "denied": True,
-                        "request_item": {"kind": "page", "key": "page_" + req, "label": lbl},
-                    })
-                    return False
-                return True
+                return _check_page(ask_vmware.required_right(q_obj))
 
             if action == "csv":
                 raw_q = body.get("query")
@@ -12287,6 +12293,32 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return snap_cache["info"]
 
             limits_ov = dict(getattr(cfg, "wall_opts", None) or {})
+
+            def _record(masker, used_model, status, hist_answer, req_pages, title=""):
+                try:
+                    return conversations.record(
+                        scope, masker.mask(ask_act.scrub(question or title or "vmware")), used_model,
+                        status, time.monotonic() - started, hist_answer, req_pages=req_pages,
+                    )
+                except Exception:
+                    return ""
+
+            def _howto_payload(howto, used_model, page, source):
+                # No inventory read, saved query, chips or live timestamps for general advice.
+                cards = ask_vmware.match_job_cards(
+                    question, {}, refused_tpls, (), portal, cfg, cn, template_allowed, report_access_fn=report_access,
+                )
+                masker = ask_act.Masker()
+                masked = {k: [masker.mask(line) for line in v] if isinstance(v, list) else masker.mask(v)
+                          for k, v in howto.items()}
+                note = "General steps from the model. Not read from your %s." % source
+                history = json.dumps({"kind": "howto", "howto": masked, "note": note}, separators=(",", ":"))
+                return {
+                    "id": _record(masker, used_model, "ok", history, (page,)),
+                    "question": ask_act.scrub(question), "model": used_model, "pages": [page],
+                    "howto": howto, "note": note, "reading": None,
+                    "job_cards": [card for card in cards if card["available"]],
+                }
 
             def _build_payload(used_q, used_model, sentence_override="", job_only=False, refused_tpls=(), missing_fields=(), alt_sugg="", extra_note=""):
                 obj_q = str(used_q.get("object") or "") if isinstance(used_q, dict) else ""
@@ -12350,15 +12382,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     hist_answer = masker_hist.mask(ask_act.scrub(sentence))
                 req_right = ask_vmware.required_right(used_q) if used_q else "ops"
                 req_pages = (req_right,) if used_q else tuple(sorted(allowed_pages))
-                ident = ""
-                try:
-                    ident = conversations.record(
-                        scope, masker_hist.mask(ask_act.scrub(question or title or "vmware")), used_model,
-                        "refused" if refused_tpls else ("missing" if missing_fields else "ok"),
-                        time.monotonic() - started, hist_answer, req_pages=req_pages,
-                    )
-                except Exception:
-                    pass
+                status = "refused" if used_model == "guard" or refused_tpls else ("missing" if missing_fields else "ok")
+                ident = _record(masker_hist, used_model, status, hist_answer, req_pages, title)
                 stale_warns = list(snap_info["warnings"])
                 if na_warn and na_warn not in stale_warns:
                     stale_warns.append(na_warn)
@@ -12405,6 +12430,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(200, _build_payload(new_q, "local", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
                 return self._send(200, _build_payload(new_q, "local"))
 
+            # Guard orders before matching typed questions. Advice keeps any suggested job.
+            refused_msg, refused_tpls = ask_vmware.guard_question(question)
+            if refused_msg:
+                if mode == "preview":
+                    return self._send(200, {"text": "", "notice": "Answered locally. Nothing sent to the model.", "count": 0})
+                return self._send(200, _build_payload({}, "guard", sentence_override=refused_msg, job_only=True, refused_tpls=refused_tpls))
+
             # 2. Stored suggestions and problem links always start a new query.
             sugg = ask_vmware.lookup_suggestion(sugg_id, question)
             if sugg and question and question.casefold() != sugg["question"].strip().casefold():
@@ -12433,12 +12465,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if not question:
                 return self._send(400, {"error": "Type a question or pick a suggestion."})
 
-            # 4. Keep the change guard ahead of typed patterns and the model.
-            if not sugg:
-                refused_msg, refused_tpls = ask_vmware.guard_question(question)
-                if refused_msg:
-                    return self._send(200, _build_payload({}, "guard", sentence_override=refused_msg, job_only=True, refused_tpls=refused_tpls))
-
+            # 4. Answer known queries locally.
             if fixed:
                 source = "stored" if sugg else "local"
                 chk = ask_vmware.validate_query(fixed)
@@ -12461,69 +12488,49 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(429, {"error": "ACT is busy. Finish a question or try again shortly."})
             try:
                 task, prompt_text = ask_vmware.build_model_prompt(ask_act.scrub(question), last_reading=safe_prev)
-                if body.get("stream", True) is False:
-                    try:
-                        raw_reply, used_model = ask_act.run_prompt(options, cn, rid, prompt_text, task, lambda *a, **k: None)
-                    except ask_act.AskError as exc:
-                        return self._send(503 if exc.status == "missing_key" else 502, {"error": str(exc)})
-                    parsed = ask_vmware.parse_model_reply(raw_reply, last_reading=safe_prev)
-                    fresh = fresh or parsed["context"] == "fresh"
-                    if parsed["refused"]:
-                        return self._send(200, _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True, refused_tpls=[]))
-                    if parsed["missing"]:
-                        return self._send(200, _build_payload({}, used_model, sentence_override="Not in live read: " + parsed["missing"], job_only=True, missing_fields=[parsed["missing"]]))
-                    if parsed["error"]:
-                        return self._send(400, {"error": "Could not read a valid query: " + parsed["error"]})
-                    chk = ask_vmware.validate_query(parsed["query"])
-                    if chk["problems"]:
-                        return self._send(400, {"error": "Query refused by whitelist: " + "; ".join(chk["problems"])})
-                    if not _check_right(chk["query"]):
-                        return
-                    ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
-                    if not ok_cov:
-                        return self._send(200, _build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
-                    return self._send(200, _build_payload(chk["query"], used_model))
-
-                emit = self._event_stream()
-                emit("status", {"step": "scrubbing", "text": "Scrubbing question", "elapsed": 0})
-                emit("context", {"text": prompt_text, "notice": "Rows are read by the portal and are not sent to the model.", "count": 0})
+                emit = None if body.get("stream", True) is False else self._event_stream()
+                if emit:
+                    emit("status", {"step": "scrubbing", "text": "Scrubbing question", "elapsed": 0})
+                    emit("context", {"text": prompt_text, "notice": "Rows are read by the portal and are not sent to the model.", "count": 0})
 
                 def _status(step, text, **fields):
-                    emit("status", dict(step=step, text=text, elapsed=time.monotonic() - started, **fields))
+                    if emit:
+                        emit("status", dict(step=step, text=text, elapsed=time.monotonic() - started, **fields))
+
+                def _reply(payload, code=200):
+                    if emit:
+                        return emit("answer" if code == 200 else "error", payload)
+                    return self._send(code, payload)
 
                 try:
-                    raw_reply, used_model = ask_act.run_prompt(options, cn, rid, prompt_text, task, _status)
+                    raw_reply, used_model = ask_act.run_prompt(options, cn, rid, prompt_text, task, _status, structured=True)
                 except ask_act.AskError as exc:
-                    emit("error", {"error": str(exc)})
-                    return
+                    return _reply({"error": str(exc)}, 503 if exc.status == "missing_key" else 502)
                 except Exception:
-                    emit("error", {"error": str(ask_act.AskError("error"))})
-                    return
+                    return _reply({"error": str(ask_act.AskError("error"))}, 502)
                 parsed = ask_vmware.parse_model_reply(raw_reply, last_reading=safe_prev)
                 fresh = fresh or parsed["context"] == "fresh"
+                if parsed["howto"]:
+                    page, source = ask_vmware.howto_scope(question)
+                    if not _check_page(page, emit):
+                        return
+                    return _reply(_howto_payload(parsed["howto"], used_model, page, source))
                 if parsed["refused"]:
-                    emit("answer", _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True))
-                    return
+                    return _reply(_build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True))
                 if parsed["missing"]:
-                    emit("answer", _build_payload({}, used_model, sentence_override="Not in live read: " + parsed["missing"], job_only=True, missing_fields=[parsed["missing"]]))
-                    return
+                    return _reply(_build_payload({}, used_model, sentence_override="Not in the live data: " + parsed["missing"],
+                                                 job_only=True, missing_fields=[parsed["missing"]]))
                 if parsed["error"]:
-                    emit("error", {"error": "Could not read a valid query: " + parsed["error"]})
-                    return
+                    return _reply({"error": "Could not read a valid query: " + parsed["error"]}, 400)
                 chk = ask_vmware.validate_query(parsed["query"])
                 if chk["problems"]:
-                    emit("error", {"error": "Query refused by whitelist: " + "; ".join(chk["problems"])})
-                    return
-                req_r = ask_vmware.required_right(chk["query"])
-                if req_r not in allowed_pages:
-                    lbl = portal_access.PAGES.get(req_r, {}).get("label", req_r)
-                    emit("error", {"error": "This question requires access to the %s page." % lbl})
+                    return _reply({"error": "Query refused by whitelist: " + "; ".join(chk["problems"])}, 400)
+                if not _check_page(ask_vmware.required_right(chk["query"]), emit):
                     return
                 ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
                 if not ok_cov:
-                    emit("answer", _build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
-                    return
-                emit("answer", _build_payload(chk["query"], used_model))
+                    return _reply(_build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
+                return _reply(_build_payload(chk["query"], used_model))
             finally:
                 ask_act.release(cn, rid)
 

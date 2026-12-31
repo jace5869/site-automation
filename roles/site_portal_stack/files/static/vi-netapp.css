@@ -549,6 +549,9 @@ a.gl-chain-node:hover { transform: translateY(-1px); box-shadow: var(--shadow); 
 .gl-menu-item small { margin-left: auto; color: var(--muted); font-size: 11.5px; }
 .gl-menu-item .gl-check { width: 14px; font-style: normal; color: var(--accent); flex: none; }
 .gl-menu-head { padding: 6px 10px 2px; font: 700 10.5px/1.2 var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.gl-menu-wrap.gl-expand-pick .gl-menu { left: 0; right: auto; width: max-content; max-width: min(400px, calc(100vw - 48px)); max-height: 320px; overflow-y: auto; }
+.gl-menu-wrap.gl-expand-pick .gl-menu-item span { overflow-wrap: anywhere; }
+.gl-expand-why { font-size: 12.5px; }
 .gl-menu-sep { height: 1px; background: var(--edge); margin: 4px 2px; }
 .gl-toasts { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
 .gl-toast { background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 10px; font-size: 13px; box-shadow: var(--shadow); animation: gl-up .18s ease-out; max-width: min(560px, 90vw); }
