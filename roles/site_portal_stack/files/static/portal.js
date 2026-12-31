@@ -692,6 +692,82 @@ function hostPickers() {
   }
 }
 
+// ---- a long survey list (1.208.1): a search box, the picks as chips and a short list. The server's own checkboxes or drop-down stay
+// the form's fields (the same names, the same checks), so it works without scripts too.
+const LONG_LIST = 10;
+function longLists() {
+  const words = (q) => q.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (text, ws) => ws.every((w) => text.includes(w));
+  const search = (label) => {
+    const q = el("input", "pk-q");
+    q.type = "search"; q.placeholder = "Type a name or address to search"; q.autocomplete = "off"; q.spellcheck = false;
+    q.setAttribute("aria-label", "Search " + label);
+    return q;
+  };
+  const labelOf = (field) => { const l = field.querySelector("label[id]"); return l ? l.textContent.replace(/ \*$/, "") : "the list"; };
+  for (const box of document.querySelectorAll('.field > .multi[role="group"]')) {
+    const opts = Array.from(box.querySelectorAll("label.opt"), (row) => ({row, tick: row.querySelector("input[type=checkbox]"), text: row.textContent.trim()}));
+    if (box.dataset.on || opts.length <= LONG_LIST || opts.some((o) => !o.tick)) continue;
+    box.dataset.on = "1";
+    const q = search(labelOf(box.parentElement)), chips = el("div", "pk-chips"), foot = el("p", "pk-foot muted-line"), none = el("p", "pk-empty", "No name matches.");
+    const clear = el("button", "btn", "Clear the picks");
+    clear.type = "button";
+    foot.setAttribute("role", "status");
+    const bar = el("div", "pk-bar"); bar.append(foot, clear);
+    box.classList.add("pk-long");
+    box.before(chips, q);
+    box.append(none);
+    box.after(bar);
+    const draw = () => {
+      const ws = words(q);
+      let shown = 0;
+      for (const o of opts) { o.row.hidden = !hit(o.text.toLowerCase(), ws); if (!o.row.hidden) shown++; }
+      none.hidden = shown > 0;
+      const picked = opts.filter((o) => o.tick.checked);
+      chips.replaceChildren(...picked.map((o) => {
+        const chip = el("span", "chip s-info pk-chip"), x = el("button", "pk-x", "\u00d7");
+        x.type = "button"; x.setAttribute("aria-label", "Remove " + o.text);
+        x.addEventListener("click", () => { o.tick.checked = false; draw(); q.focus(); });
+        chip.append(el("span", "", o.text), x);
+        return chip;
+      }));
+      if (!picked.length) chips.append(el("span", "muted-line", "Nothing picked yet."));
+      foot.textContent = (ws.length ? shown + " of " + opts.length + " match" : opts.length + " in the list") + ", " + picked.length + " picked";
+      clear.hidden = !picked.length;
+    };
+    q.addEventListener("input", () => { box.scrollTop = 0; draw(); });
+    q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });          // never launches the job
+    box.addEventListener("change", draw);
+    clear.addEventListener("click", () => { for (const o of opts) o.tick.checked = false; draw(); q.focus(); });
+    draw();
+  }
+  for (const sel of document.querySelectorAll("#run .field > select:not([multiple])")) {
+    const opts = Array.from(sel.options);
+    if (sel.dataset.on || opts.length <= LONG_LIST) continue;
+    sel.dataset.on = "1";
+    const q = search(labelOf(sel.parentElement)), foot = el("p", "pk-foot muted-line");
+    foot.setAttribute("role", "status");
+    sel.before(q);
+    sel.after(foot);
+    const draw = () => {
+      const ws = words(q);
+      let shown = 0;
+      for (const o of opts) {
+        const yes = !!o.value && hit(o.textContent.toLowerCase(), ws);
+        o.hidden = ws.length > 0 && !yes && !o.selected;          // what is picked stays in sight
+        if (yes) shown++;
+      }
+      sel.size = ws.length ? Math.max(2, Math.min(8, shown + 1)) : 0;          // while searching the matches lie open below the box
+      foot.textContent = ws.length ? (shown ? shown + " match - pick one" : "No name matches.") : "";
+      foot.hidden = !ws.length;
+    };
+    q.addEventListener("input", draw);
+    q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });
+    sel.addEventListener("change", () => { q.value = ""; draw(); });
+    draw();
+  }
+}
+
 // the finding list: "Skip this host" unticks the host's findings, and ticking one unticks Skip
 function pickList() {
   for (const box of document.querySelectorAll(".group input[type=checkbox]")) {
@@ -897,7 +973,7 @@ function homeActions() {
     if (run && !run.hasAttribute("data-pick")) {
       ev.preventDefault();
       if (drawer.open) drawer.close();
-      const ok = await open(dlg, run.getAttribute("href") + (run.getAttribute("href").indexOf("?") < 0 ? "?embed=1" : "&embed=1"), (n) => { const f = n.querySelector("#run"); if (f) { initRun(f); hostPickers(); } });
+      const ok = await open(dlg, run.getAttribute("href") + (run.getAttribute("href").indexOf("?") < 0 ? "?embed=1" : "&embed=1"), (n) => { const f = n.querySelector("#run"); if (f) { initRun(f); hostPickers(); longLists(); } });
       if (!ok) location.assign(run.getAttribute("href"));
       return;
     }
@@ -2990,7 +3066,7 @@ document.addEventListener("DOMContentLoaded", () => {
   portalNavDropdowns();
   if (p === "admin") pageAccessEditor();
   if (p === "home" || p === "actions") homePage();
-  if (p === "action") { actionPage(); hostPickers(); pickList(); manyPage(); }
+  if (p === "action") { actionPage(); hostPickers(); longLists(); pickList(); manyPage(); }
   if (p === "docs") {
     const heading = document.querySelector(".docs-reader header h2");
     if (heading) heading.after(window.SAPortalCopy.summaryButton("Docs", heading.textContent, []));
