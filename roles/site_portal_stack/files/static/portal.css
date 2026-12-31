@@ -162,6 +162,10 @@ dl.def dd{overflow-wrap:anywhere;font-weight:550}
 .pk-x:hover,.pk-x:focus-visible{background:var(--edge)}
 .field .pk-q{margin:0 0 6px}
 .pk-list{list-style:none;margin:0 0 6px;padding:4px;max-height:15em;overflow-y:auto;background:var(--card);border:1px solid var(--edge);border-radius:9px}
+.field .multi.pk-long{display:block;margin:0 0 6px;padding:4px;max-height:18em;overflow-y:auto;background:var(--card);border:1px solid var(--edge);border-radius:9px}
+.pk-long .opt{padding:6px 8px;border-radius:7px;cursor:pointer;overflow-wrap:anywhere}
+.pk-long .opt[hidden]{display:none}
+.pk-long .opt:hover,.pk-long .opt:focus-within{background:var(--edge)}
 .pk-row{display:flex;gap:9px;align-items:center;padding:6px 8px;border-radius:7px;cursor:pointer;font-size:14px}
 .pk-row.on{background:var(--edge)}
 .pk-row.off{opacity:.55;cursor:not-allowed}
