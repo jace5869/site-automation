@@ -286,7 +286,7 @@ class Suggestions(unittest.TestCase):
         self.assertIn("Adding vCPUs needs the VM shut down", " ".join(s["notes"]))
         m = size(vm("full", mem_gb=24, mem=95.0, hot=True))
         self.assertEqual(m["mem"], {"now": 24, "suggested": 32, "change": "up"})    # x1.25 = 30 -> 32
-        self.assertEqual(m["notes"], [])                                            # hot add on: nothing to say
+        self.assertEqual(len(m["notes"]), 1)                                        # hot add on: only the database hint
 
     def test_mixed_is_too_small(self):
         s = size(vm("java", cpus=4, cpu=10.0, mem=95.0))
@@ -362,11 +362,40 @@ class Suggestions(unittest.TestCase):
         self.assertEqual((s["verdict"], s["mem"]["suggested"]), (f.RIGHT, 16))
         self.assertIn("Check in the guest", s["why"][0])
         v["stats"]["consumed_mb_p95"] = 12 * 1024
-        self.assertEqual(size(v)["mem"]["suggested"], 12)  # used to be 8
+        self.assertEqual(size(v, mem_held_pct=100)["mem"]["suggested"], 12)  # used to be 8
+        self.assertEqual(size(v)["mem"]["suggested"], 16)  # at vm_rightsize_mem_held_pct or more: no cut
+        v["stats"]["consumed_mb_p95"] = 11 * 1024
+        self.assertEqual(size(v)["mem"]["suggested"], 10)
         for key in ("balloon_mb_max", "swapped_mb_max"):
             v["stats"][key] = 1
-            self.assertEqual(size(v)["mem"]["suggested"], 12)
+            self.assertEqual(size(v)["mem"]["suggested"], 10)
             v["stats"][key] = 0
+
+    def test_sql_at_80_percent_used_to_be_cut_below_its_own_setting(self):
+        """12/31: SQL Server set to 80% of the VM: 64 GB was suggested down to 48 with high confidence."""
+        for active in (15, 25, 35):
+            v = vm("app01", cpus=2, mem_gb=64, mem=active)
+            v["stats"]["consumed_mb_p95"] = 0.8 * v["memory_mb"]
+            self.assertEqual(size(v, mem_held_pct=100)["mem"]["change"], "down")
+            s = size(v)
+            self.assertEqual((s["verdict"], s["mem"]["suggested"], s["mem"]["change"], s["check_guest"]), (f.RIGHT, 64, "", True))
+            self.assertIn("80% consumed", s["why"][0])
+            v["stats"]["aria"] = True
+            self.assertIsNone(size(v)["held_gb"])
+
+    def test_a_database_keeps_its_memory_and_is_never_grown_from_active_memory(self):
+        v = vm("app01", cpus=2, mem_gb=64, mem=97)
+        s = size(v)
+        self.assertEqual((s["mem"]["change"], s["mem"]["suggested"]), ("up", 80))
+        self.assertIn("A database or Java?", " ".join(s["notes"]))
+        named = size(v, app_mem_vms=["APP0?"])
+        disk = size(dict(v, disks=[{"path": "T:\\", "label": "TempDB", "capacity_gb": 50, "free_gb": 40}]))
+        mount = size(dict(v, disks=[{"path": "/var/opt/mssql", "capacity_gb": 50, "free_gb": 40}]))
+        for s in (named, disk, mount):
+            self.assertEqual((s["mem"]["change"], s["mem"]["suggested"], s["check_guest"]), ("", 64, True))
+            self.assertIn("Check in the guest", s["why"][0])
+        other = size(dict(v, disks=[{"path": "D:\\", "label": "nosqlite", "capacity_gb": 50, "free_gb": 40}]), app_mem_vms=["db*"])
+        self.assertEqual(other["mem"]["change"], "up")
 
     def test_nightly_half_hour_used_to_cut_8_to_4(self):
         v = vm("app01", cpus=8, cpu=9, mem=50)

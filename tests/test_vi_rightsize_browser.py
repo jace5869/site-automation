@@ -222,6 +222,47 @@ class ViRightsizeBrowserTests(unittest.TestCase):
         self.assertTrue(cdp.wait_js("!!window.__viOps && !!__viOps.getData()"))
         self.assertEqual(cdp.js("reads"), 0)
 
+    def test_long_names_are_never_cut_and_history_says_what_to_pick(self):
+        raw = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(raw.close)
+        tail = "-with-a-long-name-that-must-stay-readable-to-the-end"
+        kw = dict(cluster="SITEA-CLUSTER" + tail, consumed_mb_p95=8192)
+        self._seed_db(raw, [
+            _make_vm("cut" + tail, cpu_p95=8, mem_p95=12, **kw),
+            _make_vm("grow" + tail, cpus=4, cpu_p95=91, busy_days=4, peak=95, **kw),
+            _make_vm("held" + tail, cpus=16, cpu_p95=7, mem_p95=12, collector_days=16, aria_days=44, **kw),
+            _make_vm("aria" + tail, cpu_p95=7, mem_p95=12, collector_days=0, aria_days=30, **kw),
+        ], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        cdp, url = self._browser(raw, "")
+        cdp.go(url + "#rightsize")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.rsb-lane').length === 6", timeout=15))
+        opts = cdp.js("[...document.querySelector('[data-pane=rightsize] select[aria-label=History]').options].map(o => o.text)")
+        self.assertEqual(opts, ["All sources (4)", "vCenter collector (2)", "Collector + Aria (1)", "Aria only (1)",
+                                "vCenter averages (0)", "No history (0)"])
+        self.assertFalse(cdp.js("document.querySelector('.rsb-help').open"))
+        cdp.js("document.querySelector('.rsb-help summary').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.rsb-help').open"))
+        self.assertTrue(cdp.wait_js("document.querySelector('.rsb-help dl').innerText.includes('Start here')"),
+                        cdp.js("(() => { const d = document.querySelector('.rsb-help'); const l = d.querySelector('dl'); return [d.open, d.outerHTML.slice(0, 200), getComputedStyle(l).display, l.offsetHeight, document.querySelectorAll('.rsb-help').length]; })()"))
+        cut = """(() => [...document.querySelectorAll('[data-pane=rightsize] *')].filter(e => {
+          const s = getComputedStyle(e), r = e.getBoundingClientRect();
+          return r.width > 2 && r.height > 2 && e.textContent.trim() && !e.matches('select,option')
+            && s.overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1;
+        }).map(e => e.className + ': ' + e.textContent.slice(0, 60)))()"""
+        shots = os.environ.get("RS_SHOTS")
+        for view in ("lanes", "table"):
+            if view == "table":
+                cdp.js("document.querySelector('[data-rs-view=table]').click()")
+                self.assertTrue(cdp.wait_js("!!document.querySelector('.rsa-row')"))
+            for w in (1280, 800):
+                cdp.set_viewport(w, 900)
+                time.sleep(0.15)
+                self.assertEqual(cdp.js(cut), [], "%s %d" % (view, w))
+                self.assertEqual(check_no_overflow(cdp, w), [], "%s %d" % (view, w))
+                if shots:
+                    cdp.screenshot(os.path.join(shots, "rs-%s-%d.png" % (view, w)))
+        self.assertEqual(cdp.js("errors"), [])
+
     def test_rightsize_tab_views_ticks_copy_map_stale_empty_and_overflow(self):
         browser = rf.find_browser()
         if not browser:

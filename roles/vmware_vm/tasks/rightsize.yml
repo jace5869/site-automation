@@ -49,7 +49,8 @@
           'max_rows': vm_rightsize_max_rows | int, 'grow_days': vm_rightsize_grow_days | int,
           'year_near_pts': vm_rightsize_year_near_pts | float, 'conf_days': vm_rightsize_conf_days | float,
           'conf_margin_pts': vm_rightsize_conf_margin_pts | float, 'conf_mem_large_gb': vm_rightsize_conf_mem_large_gb | float,
-          'conf_mem_low_pct': vm_rightsize_conf_mem_low_pct | float,
+          'conf_mem_low_pct': vm_rightsize_conf_mem_low_pct | float, 'mem_held_pct': vm_rightsize_mem_held_pct | float,
+          'app_mem_vms': vm_rightsize_app_mem_vms,
           'days': _vm_rs_read.days | int, 'max_items': vm_rightsize_act_max_items | int} }}
 
 - name: VMware | each VM sized

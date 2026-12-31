@@ -568,7 +568,7 @@
       focusRing.setAttribute("cy", String(d.y));
       clear(tip);
       var o = d.o;
-      tip.appendChild(E("b", "rsc-ellipsis", o.name));
+      tip.appendChild(E("b", "rsc-tip-n", o.name));
       if (o.stale) tip.appendChild(staleCue(o));
       tip.appendChild(E("span", null, o.verdict + (o.lane === "held" ? " \u00B7 Held by Aria" : "")));
       tip.appendChild(E("span", null, o.cpu.now + " \u2192 " + o.cpu.sug + " vCPU \u00B7 " + o.mem.now + " \u2192 " + o.mem.sug + " GB"));
@@ -915,15 +915,29 @@
     var list = ((ST.data && ST.data.clusters) || []).filter(inSite);
     return [["all", "All clusters"]].concat(list.map(function (c) { return [clusterKey(c), clusterLabel(c)]; }));
   }
+  var SOURCES = [
+    ["all", "All sources", "Start here. Each VM uses the best history it has."],
+    ["collector", "vCenter collector", "Most reliable, best with 21 days or more. It also sees CPU ready, ballooning and swap."],
+    ["both", "Collector + Aria", "Longer history. Cuts wait under Held by Aria until the Aria days leave the window."],
+    ["aria", "Aria only", "VMs the collector has not read. Usually none."],
+    ["vcenter", "vCenter averages", "Rough: averages hide short peaks. Used when nothing is stored for the VM."],
+    ["none", "No history", "Too new to judge."]
+  ];
   function sourceOptions() {
-    return [
-      ["all", "All sources"],
-      ["collector", "vCenter collector"],
-      ["aria", "Aria Operations"],
-      ["both", "Collector + Aria"],
-      ["vcenter", "vCenter averages"],
-      ["none", "No history"]
-    ];
+    var vms = activeVms();
+    return SOURCES.map(function (s) {
+      var n = s[0] === "all" ? vms.length : vms.filter(function (o) { return o.source === s[0]; }).length;
+      return [s[0], s[1] + " (" + n + ")"];
+    });
+  }
+  function sourceHelp() {
+    var box = E("details", "rsb-help", [
+      E("summary", null, "Which history should I use?"),
+      E("dl", null, SOURCES.reduce(function (rows, s) { return rows.concat([E("dt", null, s[1]), E("dd", null, s[2])]); }, [])
+        .concat([E("dt", null, "Memory"), E("dd", null, "Less certain than CPU with every source. Check databases and Java in the guest first.")]))
+    ], {open: ST.sourceHelp});
+    box.addEventListener("toggle", function () { ST.sourceHelp = box.open; });
+    return box;
   }
   function selectField(label, value, opts, onChange) {
     var s = E("select", "rsb-sel", opts.map(function (o) {
@@ -963,6 +977,7 @@
         redraw();
       }}
     }));
+    kids.push(sourceHelp());
     return E("div", "rsb-fbar", kids);
   }
 

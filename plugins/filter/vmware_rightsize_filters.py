@@ -14,8 +14,10 @@ days or more (fewer: watch); the year's busiest day only holds a cut back; each 
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import fnmatch
 import math
 import os
+import re
 import sys
 
 try:
@@ -28,7 +30,7 @@ DEFAULTS = {"min_days": 7, "cpu_target_pct": 70, "cpu_high_pct": 85, "ready_warn
             "min_vcpus_windows": 2, "mem_headroom_pct": 100, "mem_high_pct": 90, "min_mem_gb": 2, "min_mem_gb_windows": 4,
             "mem_max_cut_pct": 50, "min_change_pct": 25, "disk_warn_pct": 90, "taken_mb": 100, "max_rows": 500, "days": 30,
             "grow_days": 3, "year_near_pts": 10, "conf_days": 21, "conf_margin_pts": 10, "conf_mem_large_gb": 32,
-            "conf_mem_low_pct": 10}
+            "conf_mem_low_pct": 10, "mem_held_pct": 70}
 TOO_BIG, TOO_SMALL, RIGHT, UNKNOWN = "Too big", "Too small", "About right", "Not enough history"
 LIMITED = "Limited"
 CONFIDENCE = ("High", "Medium", "Low")                  # 0 doubts, 1, 2 or more (1.31.0)
@@ -52,6 +54,19 @@ def _num(x):
         return None
     x = round(float(x), 1)
     return int(x) if x == int(x) else x
+
+
+DATABASE_DISK = re.compile(r"tempdb|(?<![a-z])(?:ms)?sql(?![a-z])|sql[ _-]?(?:data|log|server)|mysql|postgres|pgsql|oradata", re.I)
+
+
+def _keeps_memory(name, hostname, labels, patterns):
+    """Why this VM's application keeps the memory it is given (a database, Java), or "". vCenter cannot size those."""
+    names = {str(n or "").strip().lower() for n in (name, hostname, _short(hostname))} - {""}
+    if any(fnmatch.fnmatchcase(n, str(p).strip().lower()) for p in patterns or () for n in names):
+        return "Listed in vm_rightsize_app_mem_vms"
+    if any(DATABASE_DISK.search(str(x)) for x in labels if x):
+        return "It has a database disk"
+    return ""
 
 
 def mem_size(gb):
@@ -233,6 +248,8 @@ def rightsize(vm, opts=None):
     if not known and short in labels and (hostname == short or short == name.lower()):
         if not any(other != short and _short(other) == short for other in labels):
             known = labels[short]
+    app_mem = _keeps_memory(name, hostname, list(known.values()) + [d.get(k) for d in vm.get("disks") or [] for k in ("path", "label")],
+                            o.get("app_mem_vms"))
     disks = []
     for d in vm.get("disks") or []:
         if not d.get("capacity_gb"):
@@ -371,12 +388,25 @@ def rightsize(vm, opts=None):
         mwhy_at = len(out["why"])
         mfloor = o["min_mem_gb_windows"] if win else o["min_mem_gb"]
         mbusy = _busy_days(st.get("mem_days"), o["mem_high_pct"])
-        if mp95 <= 25 and consumed >= 0.85 * mem_gb:
+
+        def held_by_guest():
+            """A cut below what the guest holds: the application's own setting decides, not active memory."""
+            if consumed < o["mem_held_pct"] / 100.0 * mem_gb:
+                return False
+            out["check_guest"] = True
+            out["why"].append("Check in the guest. %s active, but %s consumed at p95: a database or Java may hold it" % (
+                _pct(mp95), _pct(100 * consumed / mem_gb)))
+            return True
+        if app_mem:
+            out["check_guest"] = True
+            out["why"].append("Check in the guest. %s: it keeps the memory it is given, so vCenter cannot size it" % app_mem)
+        elif mp95 <= 25 and consumed >= 0.85 * mem_gb:
             out["check_guest"] = True
             out["why"].append("Check in the guest. Only %s active, but %s consumed at p95." % (_pct(mp95), _pct(100 * consumed / mem_gb)))
         elif mp95 >= o["mem_high_pct"] and mbusy[0] is not None and mbusy[0] >= o["grow_days"]:
             out["mem"].update(suggested=_num(min(mem_size(max(mfloor, mem_gb * 1.25)), 2 * mem_gb)), change="up")
             out["why"].append("memory: nearly all active on %d of %d days" % mbusy)
+            out["notes"].append("A database or Java? Check its own memory setting first: it may take whatever is added.")
             if mp95 < o["mem_high_pct"] + o["conf_margin_pts"] and mbusy[0] * 2 < mbusy[1]:
                 mem_doubts.append("memory just over the line")
         elif mp95 >= o["mem_high_pct"]:
@@ -395,7 +425,7 @@ def rightsize(vm, opts=None):
             def gb_for(pct):
                 return mem_size(max(mem_gb * pct / 100.0 * (1 + o["mem_headroom_pct"] / 100.0), mfloor, cut))
             sug = gb_for(muse)
-            if sug <= mem_gb * (1 - o["min_change_pct"] / 100.0) and mem_gb - sug >= 2:
+            if sug <= mem_gb * (1 - o["min_change_pct"] / 100.0) and mem_gb - sug >= 2 and not held_by_guest():
                 out["mem"].update(suggested=_num(sug), change="down")
                 out["why"].append("memory: about %s GB active, plus %d%%%s" % (
                     _num(round(active, 1)), o["mem_headroom_pct"], "; at most %d%% less at once" % o["mem_max_cut_pct"]
@@ -411,7 +441,7 @@ def rightsize(vm, opts=None):
             cut = mem_gb * (1 - o["mem_max_cut_pct"] / 100.0)
             hmfloor = max(mfloor, reserved_mem, 0.9 * consumed)
             hsug = mem_size(max(mem_gb * muse / 100.0 * (1 + o["mem_headroom_pct"] / 100.0), hmfloor, cut))
-            if hsug <= mem_gb * (1 - o["min_change_pct"] / 100.0) and mem_gb - hsug >= 2:
+            if hsug <= mem_gb * (1 - o["min_change_pct"] / 100.0) and mem_gb - hsug >= 2 and not held_by_guest():
                 out["held_gb"] = _num(hsug)
         if myb["suspect"]:                              # a doubt whenever the VM changes, even when it changed nothing
             out["why"].append(_suspect("memory", myb, len(out["why"]) > mwhy_at))
@@ -753,9 +783,10 @@ def vm_rightsize_evidence(items, sized, opts=None):
     L = [intro + "CPU target %d%% at p95. %s "
          "Check a CPU limit at 90%%. The year can only hold a cut back (CPU above 100%% counts as 100%%, memory above 100%% is suspect). "
          "Growth needs %d busy days and stops at twice the current size. Active memory plus %d%%, cut at most %d%%. "
-         "Keep 90%% of consumed p95. No memory cut when the host took memory back. Check in the guest at <=25%% active and >=85%% consumed. "
+         "Keep 90%% of consumed p95. No memory cut when the host took memory back. Check in the guest at <=25%% active and >=85%% consumed, "
+         "when a cut meets >=%d%% consumed, and for databases and Java. "
          "Never resize databases or Java on this report alone. Bursts under 5 minutes are not seen."
-         % (o["cpu_target_pct"], rule, o["grow_days"], o["mem_headroom_pct"], o["mem_max_cut_pct"]), ""]
+         % (o["cpu_target_pct"], rule, o["grow_days"], o["mem_headroom_pct"], o["mem_max_cut_pct"], o["mem_held_pct"]), ""]
     for it in items or []:
         v = by.get((it.get("vcenter", ""), it.get("name", "")))
         if v is None:

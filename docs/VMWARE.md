@@ -604,6 +604,8 @@ template's Variables (`aap/extra_vars/vm_rightsizing_report.yml` has them all):
 | `vm_rightsize_mem_headroom_pct` | `100` | memory suggested = active memory plus this % |
 | `vm_rightsize_mem_high_pct` | `90` | active memory at this % or more (and on `vm_rightsize_grow_days` days) = too small |
 | `vm_rightsize_mem_max_cut_pct` | `50` | never more than this % less memory at once |
+| `vm_rightsize_mem_held_pct` | `70` | no memory cut when the guest holds (consumed) this % or more: *Check in the guest* |
+| `vm_rightsize_app_mem_vms` | `[]` | SQL, Java and other servers that keep the memory they are given: no memory suggestion (names, `*` and `?`). Servers with a database disk are found by themselves. |
 | `vm_rightsize_min_change_pct` | `25` | a smaller memory size only when this % (and 2 GB) smaller or more |
 | `vm_rightsize_min_mem_gb` / `vm_rightsize_min_mem_gb_windows` | `2` / `4` | never less memory (GB) |
 | `vm_rightsize_taken_mb` | `100` | ballooning or swapping from this many MB is reported and blocks memory cuts |

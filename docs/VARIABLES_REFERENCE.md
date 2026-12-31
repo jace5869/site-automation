@@ -3180,6 +3180,8 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_rightsize_min_mem_gb` | `2` | never less memory than this (GB) |
 | `vm_rightsize_min_mem_gb_windows` | `4` | ... for Windows |
 | `vm_rightsize_mem_max_cut_pct` | `50` | never suggest more than this % less memory at once |
+| `vm_rightsize_mem_held_pct` | `70` | no memory cut when the guest holds (consumed) this % or more: "Check in the guest" (100: off) |
+| `vm_rightsize_app_mem_vms` | `[]` | VMs whose application keeps the memory it is given (SQL, Java): no memory suggestion (names, `*` and `?`) |
 | `vm_rightsize_min_change_pct` | `25` | a smaller memory size is suggested only when it is this % (and 2 GB) smaller or more |
 | `vm_rightsize_taken_mb` | `100` | memory ballooned or swapped by the host at this many MB or more (its busiest average) is said |
 | `vm_rightsize_conf_days` | `21` | confidence: fewer days of history than this is a doubt (High: no doubt, Medium: one, Low: two or more) |
