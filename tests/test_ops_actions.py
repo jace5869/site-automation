@@ -47,6 +47,7 @@ class Client:
 
 
 PICK = "esx01 | 192.0.2.1 | N:1"
+_UNSET = object()
 
 
 def trace_run(case, **options):
@@ -279,6 +280,16 @@ class NodeNoteOpener(unittest.TestCase):
         self.error = None
         self.apply = True
         self.after_write = {}
+        self.prop_name = "UnmanageReason"
+        self.prop_rows = {i: dict(NodeID=i, Uri="swis://sw.example.mil/Orion/Orion.Nodes/NodeID=%d" % i, Reason=None)
+                          for i in range(1, 6)}
+        self.prop_replies = []
+        self.prop_posts = []
+        self.prop_statuses = {}
+        self.prop_readback_override = _UNSET
+        self.prop_delay = 0
+        self.prop_post_delay = 0
+        self.prop_queries = 0
         self.client = sw.Manager("https://sw.example.mil", "CORP\\operator1", "test", timeout=30, retries=2,
                                  opener=NS(open=self.open))
 
@@ -311,6 +322,22 @@ class NodeNoteOpener(unittest.TestCase):
                 raise sw.rs.HTTPError(request.full_url, self.error, "error", {}, None)
             return NS(read=lambda size: b"")
         if "query" in data:
+            if "N.CustomProperties." in data["query"]:
+                self.prop_queries += 1
+                self.now += datetime.timedelta(seconds=self.prop_delay)
+                nid = data["parameters"].get("id")
+                if self.prop_replies:
+                    item = self.prop_replies.pop(0)
+                    if isinstance(item, Exception):
+                        raise item
+                    if isinstance(item, bytes):
+                        return NS(read=lambda size: item)
+                    if isinstance(item, int):
+                        raise sw.rs.HTTPError(request.full_url, item, "private-prop-body", {}, None)
+                    return NS(read=lambda size: json.dumps(item).encode())
+                row = self.prop_rows.get(nid)
+                rows = [dict(row)] if isinstance(row, dict) else ([] if row is None else list(row))
+                return NS(read=lambda size: json.dumps({"results": rows}).encode())
             if "Orion.NodeNotes" in data["query"]:
                 if isinstance(self.note_reply, Exception):
                     raise self.note_reply
@@ -322,6 +349,24 @@ class NodeNoteOpener(unittest.TestCase):
                 self.now += datetime.timedelta(seconds=self.delay)
             rows = list(self.nodes.values()) if nid is None else [self.nodes[nid]] if nid in self.nodes else []
             return NS(read=lambda size: json.dumps({"results": rows}).encode())
+        if request.full_url.endswith("/CustomProperties"):
+            self.now += datetime.timedelta(seconds=self.prop_post_delay)
+            key = next(iter(data)) if isinstance(data, dict) and data else None
+            matched = [i for i, r in self.prop_rows.items() if isinstance(r, dict) and r.get("Uri") and r["Uri"] in request.full_url]
+            nid = matched[0] if len(matched) == 1 else None
+            status = self.prop_statuses.get(nid, 204)
+            reply = NS(status=status, read=Mock(), close=Mock())
+            self.prop_posts.append((request, data, timeout, reply))
+            if isinstance(status, Exception):
+                raise status
+            if status >= 300:
+                raise sw.rs.HTTPError(request.full_url, status, "private-prop-body", {}, None)
+            if status in (200, 201, 204) and nid is not None and key is not None:
+                if self.prop_readback_override is not _UNSET:
+                    self.prop_rows[nid]["Reason"] = self.prop_readback_override
+                else:
+                    self.prop_rows[nid]["Reason"] = data[key]
+            return reply
         self.notes.append((request, data, timeout))
         self.now += datetime.timedelta(seconds=self.note_time)
         status = self.responses.get(data["NodeID"], 201)
@@ -356,9 +401,11 @@ class NodeNoteTests(NodeNoteOpener):
 
     def test_invalid_switch_before_any_call(self):
         self.assertIn("solarwinds_manage_reason_to", sw.ERROR_CODES["SA-SWNODE-10"])
+        self.assertIn("solarwinds_manage_reason_property", sw.ERROR_CODES["SA-SWNODE-10"])
         self.assertEqual(sw.ERROR_CODES["SA-SWNODE-01"], "Supply a reason, valid options and hosts within the limit.")
         for value in (True, False, None, "", "NOTE", " note", "on", [], 1):
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'SA-SWNODE-10: .*"off" or "note"'):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                    ValueError, r'SA-SWNODE-10: .*"off", "note" or "property".*solarwinds_manage_reason_property'):
                 self.act(["esx01"], reason_to=value)
         self.assertEqual(self.events, [])
 
@@ -693,6 +740,298 @@ class NodeNoteRemovalTests(NodeNoteOpener):
         self.assertEqual((self.client.calls, self.events), (0, []))
 
 
+class NodePropertyTests(NodeNoteOpener):
+    PROP = "UnmanageReason"
+    EXPECTED_TEXT = "Unmanaged until 2026-01-01T11:00:00Z by AAP job 42: planned"
+
+    def run_prop(self, hosts=(PICK,), action="unmanage", check=False, reason="planned",
+                 prop=PROP, job_id=42, **kwargs):
+        return sw.run(self.client, hosts, action, "1h", check, clock=self.clock,
+                      reason_to="property", reason_property=prop,
+                      picked=[h for h in hosts if " | " in h],
+                      reason=reason, job_id=job_id, summary=self.summary, **kwargs)
+
+    def test_written_statuses_exact_requests_and_order(self):
+        for status in (200, 201, 204):
+            with self.subTest(status=status):
+                self.setUp()
+                self.prop_statuses[1] = status
+                rows = self.run_prop(self.picks[:2])
+                # Both hosts unmanaged before the first property query or POST.
+                methods_urls = [(e[0], e[1]) for e in self.events if e != "clock"]
+                self.assertEqual(len(self.writes), 2)
+                self.assertEqual(len(self.prop_posts), 2)
+                self.assertEqual(self.prop_queries, 4)
+                invokes = [i for i, (_, u) in enumerate(methods_urls) if "Invoke/Orion.Nodes/Unmanage" in u]
+                prop_idx = [i for i, (_, u) in enumerate(methods_urls) if u.endswith("/CustomProperties")]
+                self.assertLess(max(invokes), min(prop_idx))
+                req, data, timeout, reply = self.prop_posts[0]
+                self.assertEqual(req.get_method(), "POST")
+                self.assertEqual(req.full_url, self.base + self.prop_rows[1]["Uri"] + "/CustomProperties")
+                self.assertEqual(req.get_header("Authorization"), self.client._auth)
+                self.assertEqual(req.get_header("Content-type"), "application/json")
+                self.assertEqual(req.get_header("Accept"), "application/json")
+                self.assertEqual(data, {self.PROP: self.EXPECTED_TEXT})
+                self.assertEqual(timeout, 30)
+                reply.read.assert_not_called()
+                reply.close.assert_called_once_with()
+                self.assertEqual(rows[0]["result"], "done")
+                self.assertEqual(rows[0]["why"], OFF["managed"][3] + " ; reason written to property UnmanageReason")
+                self.assertEqual(self.summary["reason_notice"],
+                                 "Reason property UnmanageReason: written 2, not written 0, unknown 0, skipped 0, not confirmed 0")
+                self.assertEqual(self.client.retries, 2)
+                self.assertEqual(self.client.timeout, 30)
+
+    def test_unconfirmed_window_and_500_char_cap(self):
+        self.after_write = dict(UnManageUntil="2026-01-01T10:59:00Z")
+        row = self.run_prop()[0]
+        self.assertEqual(self.prop_queries, 0)
+        self.assertEqual(self.prop_posts, [])
+        self.assertEqual(row["result"], "done")
+        self.assertIn("did not confirm this window", row["why"])
+        self.assertEqual(self.summary["reason_notice"],
+                         "Reason property UnmanageReason: written 0, not written 0, unknown 0, skipped 0, not confirmed 1")
+        self.setUp()
+        self.run_prop(reason=" \tA\x00B\x7fC\x85D\r\n" + "é" * 600 + " ")
+        sent = self.prop_posts[0][1][self.PROP]
+        self.assertEqual(len(sent), 500)
+        self.assertEqual(sent, ("Unmanaged until 2026-01-01T11:00:00Z by AAP job 42: ABCD" + "é" * 600)[:500])
+
+    def test_refused_400_and_500_errors_no_retry_no_leak(self):
+        self.prop_statuses[1] = 400
+        self.prop_statuses[2] = 500
+        self.prop_statuses[3] = 403
+        self.prop_statuses[4] = 202
+        self.prop_statuses[5] = TimeoutError("secret-timeout")
+        rows = self.run_prop(self.picks)
+        self.assertEqual(len(self.prop_posts), 5)
+        for row in rows:
+            self.assertEqual((row["result"], row["code"]), ("done", ""))
+            self.assertIn("SA-SWNODE-12", row["why"])
+            self.assertNotIn("swis://", row["why"])
+            self.assertNotIn("private-prop-body", row["why"])
+            self.assertNotIn(self.client._auth, row["why"])
+            self.assertNotIn("secret-timeout", row["why"])
+        self.assertIn("not written (SA-SWNODE-12)", rows[0]["why"])
+        for row in rows[1:]:
+            self.assertIn("state unknown - look at the node in SolarWinds (SA-SWNODE-12)", row["why"])
+        self.assertEqual(self.summary["reason_notice"],
+                         "Reason property UnmanageReason: written 0, not written 1, unknown 4, skipped 0, not confirmed 0")
+        self.setUp()
+        self.prop_replies = [400]
+        row = self.run_prop()[0]
+        self.assertEqual(self.prop_posts, [])
+        self.assertEqual((row["result"], row["code"]), ("done", ""))
+        self.assertIn("not written (SA-SWNODE-12)", row["why"])
+        self.assertNotIn("private-prop-body", row["why"])
+        self.assertEqual(self.client.retries, 2)
+
+    def test_url_error_and_broken_replies_never_raise(self):
+        self.prop_statuses[1] = sw.rs.URLError("private-url-error")
+        row = self.run_prop()[0]
+        self.assertEqual(row["result"], "done")
+        self.assertIn("state unknown", row["why"])
+        self.assertNotIn("private-url-error", row["why"])
+        for bad in (b"not-json", {"results": {}}, {"results": []},
+                    {"results": [dict(NodeID=1, Uri=self.prop_rows[1]["Uri"])]}):
+            with self.subTest(bad=bad):
+                self.setUp()
+                self.prop_replies = [bad]
+                row = self.run_prop()[0]
+                self.assertEqual((row["result"], row["code"]), ("done", ""))
+                self.assertEqual(self.prop_posts, [])
+                self.assertIn("not written (SA-SWNODE-12)", row["why"])
+                self.assertEqual(self.client.retries, 2)
+        self.setUp()
+        self.prop_replies = [{"results": [self.prop_rows[1]]}, b"broken-readback"]
+        row = self.run_prop()[0]
+        self.assertEqual(row["result"], "done")
+        self.assertEqual(len(self.prop_posts), 1)
+        self.assertIn("state unknown", row["why"])
+        self.assertEqual(self.client.retries, 2)
+
+    def test_wrong_node_id_and_odd_uris(self):
+        for bad_id in (2, True, 1.0, "1", None):
+            with self.subTest(bad_id=bad_id):
+                self.setUp()
+                self.prop_rows[1]["NodeID"] = bad_id
+                row = self.run_prop()[0]
+                self.assertEqual(self.prop_posts, [])
+                self.assertEqual(row["result"], "done")
+                self.assertIn("not written (SA-SWNODE-12)", row["why"])
+        self.setUp()
+        self.prop_replies = [{"results": [dict(self.prop_rows[1])]},
+                             {"results": [dict(self.prop_rows[1], NodeID=True)]}]
+        row = self.run_prop()[0]
+        self.assertEqual(len(self.prop_posts), 1)
+        self.assertIn("state unknown", row["why"])
+        bad_uris = (
+            "swis://./Orion/Orion.Nodes/NodeID=1",
+            "swis://../Orion/Orion.Nodes/NodeID=1",
+            "swis://.:17774/Orion/Orion.Nodes/NodeID=1",
+            "swis://sw.example.mil/Orion/Orion.NodeNotes/NodeNoteID=1",
+            "swis://sw.example.mil/Orion/Orion.Nodes/NodeID=2",
+            "swis://sw.example.mil/Orion/Orion.Nodes/NodeID=0",
+            "swis://sw.example.mil/Orion/Orion.Nodes/NodeID=1?x=1",
+            "http://sw.example.mil/Orion/Orion.Nodes/NodeID=1",
+            "swis://sw.example.mil/Orion/Orion.Nodes/NodeID=1\n",
+            None,
+        )
+        for uri in bad_uris:
+            with self.subTest(uri=uri):
+                self.setUp()
+                self.prop_rows[1]["Uri"] = uri
+                row = self.run_prop()[0]
+                self.assertEqual(self.prop_posts, [])
+                self.assertIn("not written (SA-SWNODE-12)", row["why"])
+                self.assertNotIn("swis://", row["why"])
+                if uri != "swis://sw.example.mil/Orion/Orion.Nodes/NodeID=2":
+                    with self.assertRaises(ValueError):
+                        self.client.update_property(uri, self.PROP, "text")
+        self.setUp()
+        self.prop_rows[1]["Uri"] = "swis://SW_01.example.mil:17774/Orion/Orion.Nodes/NodeID=1"
+        row = self.run_prop()[0]
+        self.assertIn("reason written to property UnmanageReason", row["why"])
+
+    def test_truncated_value_and_mismatched_readback(self):
+        prefix = "Unmanaged until 2026-01-01T11:00:00Z by AAP job 42: "
+        for val, outcome in ((prefix, "written"), (prefix + "plan", "written"),
+                             (prefix[:-1], "unknown"), ("", "unknown"), (None, "unknown"),
+                             (prefix + "other", "unknown")):
+            with self.subTest(val=val):
+                self.setUp()
+                self.prop_readback_override = val
+                row = self.run_prop()[0]
+                expected = ("reason written to property UnmanageReason" if outcome == "written"
+                            else "state unknown - look at the node in SolarWinds (SA-SWNODE-12)")
+                self.assertIn(expected, row["why"])
+
+    def test_replaced_earlier_text(self):
+        old_raw = "old\x00text\r\n" + "x" * 520
+        self.prop_rows[1]["Reason"] = old_raw
+        row = self.run_prop()[0]
+        expected_old = sw.clean_reason(old_raw)[:500].rstrip()
+        self.assertEqual(self.prop_posts[0][1][self.PROP], self.EXPECTED_TEXT)
+        self.assertEqual(row["why"], OFF["managed"][3]
+                         + ' ; reason written to property UnmanageReason ; replaced earlier text: "%s"' % expected_old)
+        self.setUp()
+        self.prop_rows[1]["Reason"] = "earlier note"
+        self.prop_statuses[1] = 400
+        row = self.run_prop()[0]
+        self.assertNotIn("replaced earlier text", row["why"])
+
+    def test_remanage_clears_ours_only(self):
+        for i in range(1, 6):
+            self.nodes[i].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        self.prop_rows[1]["Reason"] = self.EXPECTED_TEXT
+        self.prop_rows[2]["Reason"] = "Unmanaged until 2026-01-01T11:00:00Z by AAP job: old"
+        self.prop_rows[3]["Reason"] = "typed by operator"
+        self.prop_rows[4]["Reason"] = None
+        self.prop_rows[5]["Reason"] = " " + self.EXPECTED_TEXT
+        rows = self.run_prop(self.picks, action="remanage")
+        self.assertEqual([req.full_url for req, _, _, _ in self.prop_posts],
+                         [self.base + self.prop_rows[1]["Uri"] + "/CustomProperties",
+                          self.base + self.prop_rows[2]["Uri"] + "/CustomProperties"])
+        self.assertEqual([d for _, d, _, _ in self.prop_posts], [{self.PROP: ""}, {self.PROP: ""}])
+        self.assertIn("cleared reason from property UnmanageReason", rows[0]["why"])
+        self.assertIn("cleared reason from property UnmanageReason", rows[1]["why"])
+        self.assertIn("holds other text - left as it is", rows[2]["why"])
+        self.assertIn("no reason of this job in property UnmanageReason", rows[3]["why"])
+        self.assertIn("holds other text - left as it is", rows[4]["why"])
+        self.assertEqual(self.summary["reason_notice"],
+                         "Reason property UnmanageReason: removed 2, kept 2, none 1, skipped 0, not removed 0, unknown 0")
+        # Read-back None counts as removed; non-empty or missing key counts as unknown.
+        for back, expected in ((None, "cleared reason from property"),
+                               ("still here", "clear state unknown")):
+            with self.subTest(back=back):
+                self.setUp()
+                self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+                self.prop_rows[1]["Reason"] = self.EXPECTED_TEXT
+                self.prop_readback_override = back
+                row = self.run_prop(action="remanage")[0]
+                self.assertIn(expected, row["why"])
+        # Read-back missing Reason key counts as unknown (never as cleared).
+        self.setUp()
+        self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        self.prop_rows[1]["Reason"] = self.EXPECTED_TEXT
+        self.prop_replies = [{"results": [dict(self.prop_rows[1])]},
+                             {"results": [dict(NodeID=1, Uri=self.prop_rows[1]["Uri"])]}]
+        row = self.run_prop(action="remanage")[0]
+        self.assertIn("clear state unknown", row["why"])
+        # Already-managed node is cleared too; 400 -> not_removed, 500 -> unknown.
+        self.setUp()
+        self.nodes[1].update(UnManaged=False, UnManageUntil="")
+        self.prop_rows[1]["Reason"] = self.EXPECTED_TEXT
+        row = self.run_prop(action="remanage")[0]
+        self.assertEqual(row["result"], "unchanged")
+        self.assertIn("cleared reason from property UnmanageReason", row["why"])
+        self.setUp()
+        self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        self.nodes[2].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        self.prop_rows[1]["Reason"] = self.EXPECTED_TEXT
+        self.prop_rows[2]["Reason"] = self.EXPECTED_TEXT
+        self.prop_statuses[1], self.prop_statuses[2] = 400, 500
+        rows = self.run_prop(self.picks[:2], action="remanage")
+        self.assertIn("could not be cleared (SA-SWNODE-12)", rows[0]["why"])
+        self.assertIn("clear state unknown", rows[1]["why"])
+        # Unproven managed state never queries property.
+        self.setUp()
+        self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        self.after_write = dict(NodeID=2)
+        self.run_prop(action="remanage")
+        self.assertEqual(self.prop_queries, 0)
+        self.assertEqual(self.prop_posts, [])
+
+    def test_check_mode_no_property_calls(self):
+        self.nodes[2].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        rows = self.run_prop(self.picks[:2], action="unmanage", check=True)
+        self.assertEqual(rows[0]["why"], OFF["check"][3] + " ; would write the reason to UnmanageReason")
+        self.assertEqual(rows[1]["why"], OFF["already"][3])
+        self.assertEqual(self.prop_queries, 0)
+        self.assertEqual(self.prop_posts, [])
+        self.assertEqual(self.summary["reason_notice"],
+                         "Reason property UnmanageReason: written 0, not written 0, unknown 0, skipped 0, not confirmed 0")
+        self.setUp()
+        self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        row = self.run_prop(action="remanage", check=True)[0]
+        self.assertEqual(row["why"], "would remanage node ; would clear this job's reason from UnmanageReason")
+        self.assertEqual(self.prop_queries, 0)
+        self.assertEqual(self.prop_posts, [])
+        self.assertEqual(self.summary["reason_notice"],
+                         "Reason property UnmanageReason: removed 0, kept 0, none 0, skipped 0, not removed 0, unknown 0")
+
+    def test_deadline_skips_and_marks_unknown_after_post(self):
+        self.prop_post_delay = 2
+        rows = self.run_prop(self.picks[:2], budget=4.5)
+        self.assertEqual(len(self.prop_posts), 1)
+        self.assertIn("state unknown", rows[0]["why"])
+        self.assertIn("skipped, no time left in this run", rows[1]["why"])
+        self.assertEqual(self.client.timeout, 30)
+        self.assertEqual(self.client.retries, 2)
+        self.setUp()
+        self.prop_delay = 2
+        rows = self.run_prop(self.picks[:1], budget=4.5)
+        self.assertEqual(self.prop_posts, [])
+        self.assertIn("skipped, no time left in this run", rows[0]["why"])
+        self.setUp()
+        rows = self.run_prop(self.picks[:1], budget=2.9)
+        self.assertEqual(self.prop_queries, 0)
+        self.assertIn("skipped, no time left in this run", rows[0]["why"])
+
+    def test_bad_and_boundary_property_names(self):
+        for bad in ("", None, True, 123, "1bad", "bad name", "bad-name", "bad.name",
+                    "UnmanageReason\n", "a" * 129, "ünicode"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    ValueError, r"SA-SWNODE-10: .*solarwinds_manage_reason_to.*solarwinds_manage_reason_property"):
+                self.run_prop(prop=bad)
+        self.assertEqual(self.events, [])
+        for good in ("A", "_x", "a" * 128):
+            with self.subTest(good=good):
+                self.setUp()
+                row = self.run_prop(prop=good)[0]
+                self.assertIn("reason written to property " + good, row["why"])
+
+
 class VMware(unittest.TestCase):
     def setUp(self):
         self.cluster = NS(name="cluster1")
@@ -855,6 +1194,28 @@ class Survey(unittest.TestCase):
                             dict(extra, sw_node_action="remanage", solarwinds_manage_reason_to="note"))
         self.assertIn("SA-SWNODE-08", run.stdout, run.stdout)
         self.assertIn("Node notes: removed 0, none 0, skipped 0, not removed 0, more remain 0", run.stdout)
+        for bad_prop in ("", "1bad", "bad-name", "UnmanageReason\n"):
+            run = self.playbook("solarwinds_node_manage",
+                                dict(extra, solarwinds_manage_reason_to="property",
+                                     solarwinds_manage_reason_property=bad_prop))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("SA-SWNODE-10: set solarwinds_manage_reason_to", run.stdout, run.stdout)
+            self.assertIn("solarwinds_manage_reason_property", run.stdout, run.stdout)
+            self.assertNotIn("SA-SWNODE-08", run.stdout)
+        run = self.playbook("solarwinds_node_manage",
+                            dict(extra, solarwinds_manage_reason_to="property",
+                                 solarwinds_manage_reason_property="UnmanageReason"))
+        self.assertIn("SA-SWNODE-08", run.stdout, run.stdout)
+        self.assertEqual(run.stdout.count(
+            "Reason property UnmanageReason: written 0, not written 0, unknown 0, skipped 0, not confirmed 0"),
+            1, run.stdout)
+        run = self.playbook("solarwinds_node_manage",
+                            dict(extra, sw_node_action="remanage", solarwinds_manage_reason_to="property",
+                                 solarwinds_manage_reason_property="UnmanageReason"))
+        self.assertIn("SA-SWNODE-08", run.stdout, run.stdout)
+        self.assertIn(
+            "Reason property UnmanageReason: removed 0, kept 0, none 0, skipped 0, not removed 0, unknown 0",
+            run.stdout)
 
     def test_playbook_contract_without_credentials(self):
         # Exercise role discovery, module packaging, Check mode and artifact ordering on each core.

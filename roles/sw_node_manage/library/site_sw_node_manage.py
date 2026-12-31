@@ -13,16 +13,24 @@ def main():
         hosts=dict(type="list", elements="str", required=True),
         picked=dict(type="list", elements="str", default=[]),
         action=dict(choices=["unmanage", "remanage"], required=True),
-        reason_to=dict(type="raw", default="off"), reason=dict(type="str", default=""), job_id=dict(default=""),
+        reason_to=dict(type="raw", default="off"), reason_property=dict(type="raw", default=""),
+        reason=dict(type="str", default=""), job_id=dict(default=""),
         duration=dict(choices=list(nodes.DURATIONS), default="1h"),
         check=dict(type="bool", default=True), timeout=dict(type="int", default=30),
         zone=dict(default=""), budget=dict(type="int", default=300), forever_days=dict(type="int", default=3650),
     ), supports_check_mode=True)
     p = module.params
-    if p["reason_to"] not in ("off", "note"):
-        module.fail_json(msg=nodes.REASON_ERROR)
-    notes = p["reason_to"] == "note"
-    summary = {"reason_notice": nodes.note_summary({}, p["action"])} if notes else {}
+    try:
+        nodes.validate_reason(p["reason_to"], p["reason_property"])
+    except ValueError as exc:
+        module.fail_json(msg=str(exc))
+    mode = p["reason_to"]
+    if mode == "note":
+        summary = {"reason_notice": nodes.note_summary({}, p["action"])}
+    elif mode == "property":
+        summary = {"reason_notice": nodes.property_summary(p["reason_property"], {}, p["action"])}
+    else:
+        summary = {}
     url, user, password, verify, ca = [
         os.environ.get("SOLARWINDS_MANAGE_" + key, "") for key in ("URL", "USERNAME", "PASSWORD", "VERIFY", "CA_PATH")]
     try:
@@ -41,9 +49,11 @@ def main():
         else:
             client = nodes.Manager(url, user, password, verify=verify.strip().lower() not in ("0", "false", "no", "off"),
                                    ca_path=ca, timeout=p["timeout"], retries=0)
-            options = dict(reason_to="note", summary=summary) if notes else {}
-            if notes and p["action"] == "unmanage":
-                # Even if pasted into the survey, keep our own login details out of the node note.
+            options = dict(reason_to=mode, summary=summary) if mode in ("note", "property") else {}
+            if mode == "property":
+                options["reason_property"] = p["reason_property"]
+            if mode in ("note", "property") and p["action"] == "unmanage":
+                # Even if pasted into the survey, keep our own login details out of the node note or property.
                 reason = nodes.clean_reason(p["reason"])
                 for private in (client.url, url.strip(), client._auth.split()[-1], password):
                     reason = reason.replace(private, "[redacted]")

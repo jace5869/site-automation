@@ -28,19 +28,33 @@ ERROR_CODES = {
     "SA-SWNODE-08": ("Use a credential whose type has the Injector configuration in "
                      "aap/credential_types/solarwinds_manage.yml, with those fields filled."),
     "SA-SWNODE-09": 'Check the node notes in SolarWinds or set solarwinds_manage_reason_to: "off".',
-    "SA-SWNODE-10": 'set solarwinds_manage_reason_to to "off" or "note".',
+    "SA-SWNODE-10": ('set solarwinds_manage_reason_to to "off", "note" or "property" '
+                     '(with a valid solarwinds_manage_reason_property name).'),
     "SA-SWNODE-11": "Check the node's notes and the account's rights to read and delete them.",
+    "SA-SWNODE-12": ("Check that the node custom property exists, is a text property and that the account "
+                     "has node management rights (Allow Node Management Rights)."),
 }
 REASON_ERROR = "SA-SWNODE-10: " + ERROR_CODES["SA-SWNODE-10"]
 
 
+SWIS_HOST = r"(?![.]{1,2}[:/])[A-Za-z0-9_.-]+(?::[0-9]{1,5})?"
 # The URI SolarWinds returns for a created note; anything else is not proof
-NOTE_URI = re.compile(r"swis://(?![.]{1,2}[:/])[A-Za-z0-9_.-]+(?::[0-9]{1,5})?/Orion/Orion\.NodeNotes/NodeNoteID=[1-9][0-9]*\Z")
+NOTE_URI = re.compile(r"swis://" + SWIS_HOST + r"/Orion/Orion\.NodeNotes/NodeNoteID=[1-9][0-9]*\Z")
+NODE_URI = re.compile(r"swis://" + SWIS_HOST + r"/Orion/Orion\.Nodes/NodeID=([1-9][0-9]*)\Z")
+PROP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+PROP_QUERY = "SELECT N.NodeID, N.Uri, N.CustomProperties.[%s] AS Reason FROM Orion.Nodes N WHERE N.NodeID = @id"
 # The only end times a note may rest on: whole seconds, Z or no zone, never an offset
 PLAIN_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.0+)?Z?\Z")   # ASCII digits only
 NOTE_PREFIX = "Unmanaged until %s by AAP job%s: "
 NOTE_MATCH = re.compile(NOTE_PREFIX % (r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)", r"(?: [0-9]{1,18})?"))
 NOTE_QUERY = "SELECT NodeNoteID, NodeID, Note, Uri FROM Orion.NodeNotes WHERE NodeID = @id"
+
+
+def validate_reason(reason_to, reason_property=""):
+    if not isinstance(reason_to, str) or reason_to not in ("off", "note", "property"):
+        raise ValueError(REASON_ERROR)
+    if reason_to == "property" and (not isinstance(reason_property, str) or not PROP_NAME.fullmatch(reason_property)):
+        raise ValueError(REASON_ERROR)
 
 
 def _note_created(response):
@@ -137,6 +151,35 @@ class Manager(rs.Manager):
             return response.status in (200, 204)
         finally:
             response.close()
+
+    def update_property(self, uri, name, value):
+        """Post one node custom property value once. Response body and URI stay private."""
+        if not isinstance(uri, str) or not NODE_URI.fullmatch(uri):
+            raise ValueError("only a node URI may be updated")
+        if not isinstance(name, str) or not PROP_NAME.fullmatch(name):
+            raise ValueError("invalid node custom property name")
+        if not isinstance(value, str):
+            raise ValueError("node custom property value must be text")
+        req = rs.Request(self.url + "/SolarWinds/InformationService/v3/Json/" + uri + "/CustomProperties",
+                         data=json.dumps({name: value}).encode("utf-8"),
+                         headers={"Content-Type": "application/json", "Accept": "application/json",
+                                  "Authorization": self._auth})
+        self.calls += 1
+        try:
+            response = self.opener.open(req, timeout=self.timeout)
+            try:
+                if response.status in (200, 201, 204):
+                    return True
+            finally:
+                response.close()
+        except rs.HTTPError as exc:
+            exc.close()
+            if exc.code == 400:
+                raise rs.sw.SwisError("node custom property not updated", "prop_refused")
+            raise rs.sw.SwisError("node custom property state unknown", "http")
+        except (rs.URLError, OSError) as exc:
+            raise rs.sw.SwisError("node custom property state unknown", rs.sw.kind_of(exc))
+        raise rs.sw.SwisError("node custom property state unknown", "http")
 
 
 def failed(host, number, detail, name=""):
@@ -431,30 +474,231 @@ def _remove_notes(client, managed, deadline, clock):
     return counts
 
 
+PROP_UNMANAGE_KEYS = ("written", "not_written", "unknown", "skipped", "not_confirmed")
+PROP_REMANAGE_KEYS = ("removed", "kept", "none", "skipped", "not_removed", "unknown")
+
+
+def _prop_message(name, outcome):
+    return {
+        "written": "reason written to property %s" % name,
+        "not_written": "reason property %s not written (SA-SWNODE-12)" % name,
+        "unknown": "reason property %s state unknown - look at the node in SolarWinds (SA-SWNODE-12)" % name,
+        "skipped": "reason property %s skipped, no time left in this run" % name,
+        "not_confirmed": "reason property %s not written - SolarWinds did not confirm this window" % name,
+    }[outcome]
+
+
+def _prop_removal_message(name, outcome):
+    return {
+        "removed": "cleared reason from property %s" % name,
+        "kept": "reason property %s holds other text - left as it is" % name,
+        "none": "no reason of this job in property %s" % name,
+        "skipped": "reason property %s clear skipped, no time left in this run" % name,
+        "not_removed": "reason property %s could not be cleared (SA-SWNODE-12)" % name,
+        "unknown": "reason property %s clear state unknown - look at the node in SolarWinds (SA-SWNODE-12)" % name,
+    }[outcome]
+
+
+def property_summary(name, counts, action="unmanage"):
+    keys = PROP_REMANAGE_KEYS if action == "remanage" else PROP_UNMANAGE_KEYS
+    return "Reason property %s: " % name + ", ".join("%s %d" % (key.replace("_", " "), counts.get(key, 0))
+                                                     for key in keys)
+
+
+def _valid_prop_row(rows, nid):
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return None
+    row = rows[0]
+    node = row.get("NodeID")
+    if type(node) is not int or node != nid or "Reason" not in row:
+        return None
+    uri = row.get("Uri")
+    match = isinstance(uri, str) and NODE_URI.fullmatch(uri)
+    if not match or match.group(1) != str(nid):
+        return None
+    return row
+
+
+def _our_reason_text(text):
+    if not isinstance(text, str):
+        return False
+    match = NOTE_MATCH.match(text)
+    return bool(match and rs.parse(match.group(1)))
+
+
+def _write_property_for_node(client, prop_name, nid, until, job, reason, deadline, clock):
+    def time_left():
+        remaining = (deadline - clock()).total_seconds()
+        if remaining < 3:
+            return False
+        client.timeout = min(timeout, remaining)
+        return True
+
+    timeout, retries = getattr(client, "timeout", 30), getattr(client, "retries", 0)
+    try:
+        client.retries = 0
+        if not time_left():
+            return "skipped", "", True
+        try:
+            prop_row = _valid_prop_row(client.query(PROP_QUERY % prop_name, {"id": int(nid)}), nid)
+        except Exception:
+            return "not_written", "", False
+        if prop_row is None:
+            return "not_written", "", False
+        old_raw = prop_row["Reason"]
+        old_text = clean_reason(old_raw)[:500].rstrip() if isinstance(old_raw, str) else ""
+        prefix = NOTE_PREFIX % (until, job)
+        text = (prefix + reason)[:500].rstrip()
+        if not time_left():
+            return "skipped", "", True
+        try:
+            client.update_property(prop_row["Uri"], prop_name, text)
+        except rs.sw.SwisError as exc:
+            return ("not_written" if exc.kind == "prop_refused" else "unknown"), "", False
+        except Exception:
+            return "unknown", "", False
+        if not time_left():
+            return "unknown", "", True
+        try:
+            back_row = _valid_prop_row(client.query(PROP_QUERY % prop_name, {"id": int(nid)}), nid)
+        except Exception:
+            return "unknown", "", False
+        if back_row is None:
+            return "unknown", "", False
+        back_val = back_row["Reason"]
+        if isinstance(back_val, str) and len(back_val) >= len(prefix) and text.startswith(back_val):
+            return "written", old_text, False
+        return "unknown", "", False
+    finally:
+        client.timeout, client.retries = timeout, retries
+
+
+def _write_properties(client, rows, windows, prop_name, reason, job_id, deadline, clock):
+    counts = {}
+    reason = clean_reason(reason)
+    if not reason:
+        return counts
+    job = " " + str(job_id) if re.fullmatch(r"[0-9]{1,18}", str(job_id)) else ""
+    stopped = False
+    for row in rows:
+        if row["result"] == "would":
+            row["why"] += " ; would write the reason to %s" % prop_name
+        if row["result"] != "done":
+            continue
+        window = windows.pop(row["host"], None)
+        old_text = ""
+        if window is None:
+            outcome = "not_confirmed"
+        elif stopped:
+            outcome = "skipped"
+        else:
+            nid, until = window
+            outcome, old_text, stopped = _write_property_for_node(
+                client, prop_name, nid, until, job, reason, deadline, clock)
+        row["why"] += " ; " + _prop_message(prop_name, outcome)
+        if outcome == "written" and old_text:
+            row["why"] += ' ; replaced earlier text: "%s"' % old_text
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return counts
+
+
+def _clear_property_for_node(client, prop_name, nid, deadline, clock):
+    def time_left():
+        remaining = (deadline - clock()).total_seconds()
+        if remaining < 3:
+            return False
+        client.timeout = min(timeout, remaining)
+        return True
+
+    timeout, retries = getattr(client, "timeout", 30), getattr(client, "retries", 0)
+    try:
+        client.retries = 0
+        if not time_left():
+            return "skipped", True
+        try:
+            prop_row = _valid_prop_row(client.query(PROP_QUERY % prop_name, {"id": int(nid)}), nid)
+        except Exception:
+            return "not_removed", False
+        if prop_row is None:
+            return "not_removed", False
+        val = prop_row["Reason"]
+        if val is None or val == "":
+            return "none", False
+        if not _our_reason_text(val):
+            return "kept", False
+        if not time_left():
+            return "skipped", True
+        try:
+            client.update_property(prop_row["Uri"], prop_name, "")
+        except rs.sw.SwisError as exc:
+            return ("not_removed" if exc.kind == "prop_refused" else "unknown"), False
+        except Exception:
+            return "unknown", False
+        if not time_left():
+            return "unknown", True
+        try:
+            back_row = _valid_prop_row(client.query(PROP_QUERY % prop_name, {"id": int(nid)}), nid)
+        except Exception:
+            return "unknown", False
+        if back_row is None:
+            return "unknown", False
+        if back_row["Reason"] in (None, ""):
+            return "removed", False
+        return "unknown", False
+    finally:
+        client.timeout, client.retries = timeout, retries
+
+
+def _clear_properties(client, managed, prop_name, deadline, clock):
+    counts = {}
+    stopped = False
+    for nid, row in managed.items():
+        if stopped:
+            outcome = "skipped"
+        else:
+            outcome, stopped = _clear_property_for_node(client, prop_name, nid, deadline, clock)
+        row["why"] += " ; " + _prop_removal_message(prop_name, outcome)
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return counts
+
+
 def run(client, hosts, action, duration, check, forever_days=3650, budget=300, clock=None, tz=None, picked=None,
-        reason_to="off", reason="", job_id="", summary=None):
-    if reason_to not in ("off", "note"):
-        raise ValueError(REASON_ERROR)
+        reason_to="off", reason="", job_id="", summary=None, reason_property=""):
+    validate_reason(reason_to, reason_property)
     clock = clock or (lambda: datetime.datetime.now(rs.U))
     start = clock()
     deadline = start + datetime.timedelta(seconds=budget)
     span = duration_delta(duration, forever_days)
-    windows = {} if reason_to == "note" and action == "unmanage" else None
-    remove = reason_to == "note" and action == "remanage"
+    windows = {} if reason_to in ("note", "property") and action == "unmanage" else None
+    remove = reason_to in ("note", "property") and action == "remanage"
     managed = {} if remove and not check else None
     rows = _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, windows, managed)
-    if windows is not None:
-        counts = _notes(client, rows, windows, reason, job_id, deadline, clock)
-        if summary is not None:
-            summary["reason_notice"] = note_summary(counts)
-    elif remove:
-        if check:
-            for row in rows:
-                if row["result"] == "would":
-                    row["why"] += " ; would remove this job's reason notes"
-        counts = {} if check else _remove_notes(client, managed, deadline, clock)
-        if summary is not None:
-            summary["reason_notice"] = note_summary(counts, action)
+    if reason_to == "note":
+        if windows is not None:
+            counts = _notes(client, rows, windows, reason, job_id, deadline, clock)
+            if summary is not None:
+                summary["reason_notice"] = note_summary(counts)
+        elif remove:
+            if check:
+                for row in rows:
+                    if row["result"] == "would":
+                        row["why"] += " ; would remove this job's reason notes"
+            counts = {} if check else _remove_notes(client, managed, deadline, clock)
+            if summary is not None:
+                summary["reason_notice"] = note_summary(counts, action)
+    elif reason_to == "property":
+        if windows is not None:
+            counts = _write_properties(client, rows, windows, reason_property, reason, job_id, deadline, clock)
+            if summary is not None:
+                summary["reason_notice"] = property_summary(reason_property, counts)
+        elif remove:
+            if check:
+                for row in rows:
+                    if row["result"] == "would":
+                        row["why"] += " ; would clear this job's reason from %s" % reason_property
+            counts = {} if check else _clear_properties(client, managed, reason_property, deadline, clock)
+            if summary is not None:
+                summary["reason_notice"] = property_summary(reason_property, counts, action)
     return rows
 
 
