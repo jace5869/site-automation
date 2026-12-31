@@ -126,6 +126,10 @@ class ViRightsizeBrowserTests(unittest.TestCase):
         tops = cdp.js("""(() => Array.from(document.querySelectorAll('.gl-tab')).map(t => Math.round(t.getBoundingClientRect().top)))()""")
         self.assertEqual(len(tops), 4, tops)
         self.assertLessEqual(max(tops) - min(tops), 2, "tab row wrapped: %r" % (tops,))
+        # an "overflow" on the row makes the browser add a scrollbar beside the last tab
+        nav = cdp.js("""(() => { const n = document.querySelector('.gl-tabs'), s = getComputedStyle(n);
+          return [s.overflowX, s.overflowY, n.offsetWidth - n.clientWidth]; })()""")
+        self.assertEqual(nav, ["visible", "visible", 0])
 
     def _browser(self, raw_db, script):
         browser = rf.find_browser()

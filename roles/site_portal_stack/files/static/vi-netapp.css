@@ -76,7 +76,7 @@ body[data-page="netapp"] main {
 .gl-ro-chip { flex: none; }
 
 .gl-tabs-row { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--edge); }
-.gl-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: 0; max-width: 100%; overflow-x: hidden; }
+.gl-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; min-width: 0; }
 .gl-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; padding: 9px 13px; border: 0; border-bottom: 2.5px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font: 600 13.5px/1.2 var(--sans); cursor: pointer; border-radius: 8px 8px 0 0; text-decoration: none; white-space: nowrap; flex: none; }
 .gl-tab:hover { color: var(--ink); background: var(--card-strong); }
 .gl-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
