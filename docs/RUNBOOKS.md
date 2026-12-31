@@ -5,6 +5,11 @@ change them in your settings files or AAP's Variables boxes, as [VARIABLES.md](V
 shows), and each finding with what usually fixes it. The `look:` command
 printed with a finding is always the first thing to run.
 
+## Linux - join IdM (`playbooks/linux_idm_join.yml`)
+
+[Check and join selected hosts](IDM_JOIN.md). Run verifies the keytab, SSSD, an IdM user and client
+configuration. A healthy client stays unchanged. See [settings](VARIABLES_REFERENCE.md#idm_join).
+
 ## Health check (`playbooks/health_check.yml`)
 
 Runs the checks you pick on each host: a list of names, or the shortcuts:

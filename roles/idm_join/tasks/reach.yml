@@ -1,0 +1,103 @@
+---
+# Do not run even a Python module on the target until these checks pass.
+- name: IdM | resolve the target and read its SSH banner from the execution environment
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import socket, sys
+        host, port = sys.argv[1], int(sys.argv[2])
+        try:
+            socket.getaddrinfo(host, port)
+        except OSError:
+            sys.exit(20)
+        try:
+            with socket.create_connection((host, port), timeout=6) as conn:
+                with conn.makefile('rb') as banner:
+                    for _ in range(10):
+                        line = banner.readline(256)
+                        if line.startswith(b'SSH-'):
+                            sys.exit(0)
+                        if not line:
+                            break
+        except OSError:
+            pass
+        sys.exit(21)
+      - "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}"
+      - "{{ hostvars[inventory_hostname].ansible_port | default(hostvars[inventory_hostname].ansible_ssh_port | default(22)) }}"
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+  register: _ij_reach
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: IdM | require DNS and SSH
+  ansible.builtin.assert:
+    that: _ij_reach.rc == 0
+    quiet: true
+    fail_msg: >-
+      {{ 'SA-IDMJ-20: Name not resolved from the execution environment. Check the name and DNS. See IDM_JOIN.md#sa-idmj-20'
+         if _ij_reach.rc == 20 else
+         'SA-IDMJ-21: SSH did not answer. Check sshd, the port and firewall from AAP. See IDM_JOIN.md#sa-idmj-21' }}
+
+- name: IdM | try the Machine login without sudo
+  ansible.builtin.raw: id -u
+  vars:
+    ansible_become: false
+  become: false
+  ignore_unreachable: true
+  failed_when: false
+  check_mode: false
+  changed_when: false
+  register: _ij_machine
+  no_log: true
+
+- name: IdM | require a working login
+  ansible.builtin.assert:
+    that: _ij_machine.rc | default(1) == 0
+    quiet: true
+    fail_msg: "SA-IDMJ-22: SSH login failed. Check the host key and Machine credential. Use a local account before joining. See IDM_JOIN.md#sa-idmj-22"
+
+- name: IdM | check root access and the target interpreter with the shell
+  ansible.builtin.raw: |
+    test "$(id -u)" = 0 || exit 23
+    for py in {{ _candidates }}; do
+      if command -v "$py" >/dev/null 2>&1; then
+        "$py" -c 'import sys; print(sys.executable); sys.exit(0 if sys.version_info[:2] >= (3, {{ _ij_min_minor }}) else 18)' && exit 0
+      fi
+    done
+    exit 18
+  vars:
+    _interpreter: "{{ ansible_python_interpreter | default('auto') }}"
+    _candidates: >-
+      {{ '/usr/bin/python3 /usr/libexec/platform-python' if _interpreter in ['auto','auto_silent','auto_legacy','auto_legacy_silent']
+         else _interpreter | quote }}
+  register: _ij_python
+  check_mode: false
+  changed_when: false
+  ignore_unreachable: true
+  failed_when: false
+  no_log: true
+
+- name: IdM | require sudo or a root login
+  ansible.builtin.assert:
+    that: _ij_python.rc | default(-1) in [0, 18]
+    quiet: true
+    fail_msg: "SA-IDMJ-23: Cannot become root. Check sudo rights and the Machine privilege escalation password. See IDM_JOIN.md#sa-idmj-23"
+
+- name: IdM | require compatible Python before enrollment
+  ansible.builtin.assert:
+    that: _ij_python.rc == 0
+    quiet: true
+    fail_msg: >-
+      SA-IDMJ-18: ansible-core {{ ansible_version.full }} needs target Python 3.{{ _ij_min_minor }} or newer.
+      Set ansible_python_interpreter or use core 2.16 for RHEL 8 Python 3.6. See IDM_JOIN.md#sa-idmj-18
+
+- name: IdM | use the checked interpreter for client modules and probes
+  ansible.builtin.set_fact:
+    ansible_python_interpreter: "{{ _ij_python.stdout_lines | last | trim }}"

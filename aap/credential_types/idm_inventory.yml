@@ -1,7 +1,8 @@
 # Credential type: "IdM inventory"
 # For the inventory source that reads the hosts and host groups from Red Hat IdM (inventories/idm/idm.yml,
-# docs/IDM_INVENTORY.md): attach it to the inventory source, not to job templates. A plain IdM user is enough (every IdM
+# docs/IDM_INVENTORY.md): attach its read-only credential only to the inventory source. A plain user is enough (every IdM
 # user may read hosts and host groups); it only reads. The CA: /etc/ipa/ca.crt from any IdM client.
+# Linux - join IdM uses this type with a separate write account and credential (docs/IDM_JOIN.md).
 inputs:
   fields:
     - id: server

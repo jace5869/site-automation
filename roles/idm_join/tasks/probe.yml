@@ -1,0 +1,17 @@
+---
+- name: IdM | check configuration, kinit -k, SSSD and id
+  ansible.builtin.command:
+    argv: ["{{ ansible_python_interpreter }}", "-", "{{ _ij_mode }}", "{{ _ij_server }}", "{{ idm_join_realm }}", "{{ idm_join_test_user }}"]
+    stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/probe.py') }}"
+  register: _ij_probe
+  changed_when: false
+  check_mode: false
+  retries: "{{ 4 if _ij_mode == 'proof' else 1 }}"
+  delay: 3
+  until: _ij_mode != 'proof' or (_ij_probe.stdout | from_json).healthy | default(false)
+  failed_when: false
+  ignore_errors: "{{ _ij_mode == 'proof' }}"
+
+- name: IdM | results of client checks
+  ansible.builtin.set_fact:
+    _ij_state: "{{ _ij_probe.stdout | from_json }}"

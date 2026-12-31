@@ -226,6 +226,62 @@ job_templates:
         42's approval
       supports: Run constraint=Read-only on target hosts (adds its disk-history sample and syslog lines); writes the report
         email and website when set
+  - name: Linux - join IdM
+    playbook: playbooks/linux_idm_join.yml
+    credentials: [machine, idm_join]
+    optional_credentials: [act_model_key, aap]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/linux_idm_join.yml
+    area: Linux
+    ask_job_type: true
+    job_type: run
+    allow_simultaneous: false
+    survey:
+      - question_name: New server's full name (not in the inventory yet)
+        variable: idm_join_new_hosts
+        type: textarea
+        required: false
+        min: 0
+        max: 4096
+        question_description: Separate lower-case full names with commas or new lines. Leave Limit empty.
+      - question_name: or a server that is already in the inventory
+        variable: idm_join_hosts
+        type: multiselect
+        choices:
+          - (refresh inventory with AAP - set up job templates)
+        required: false
+      - question_name: IdM host groups (optional, separated by commas)
+        variable: idm_join_hostgroups
+        type: text
+        required: false
+        min: 0
+      - question_name: Join again (repair or replace an unused password)
+        variable: idm_join_again
+        type: multiplechoice
+        choices:
+          - 'no'
+          - 'yes'
+        default: 'no'
+        required: true
+      - question_name: Ask ACT (GenAI) about the findings?
+        variable: use_act
+        type: multiplechoice
+        choices:
+          - 'no'
+          - 'yes'
+        default: 'no'
+        required: false
+    description:
+      does: Checks and enrolls new RHEL hosts in IdM. A healthy member stays as it is. Repair needs a Yes.
+      targets: Typed full names or inventory picks over SSH with local sudo (Machine), IdM over HTTPS (join account). Leave
+        Limit empty.
+      produces: Per-host result with keytab, SSSD, user and client checks. A failure gives a code, a fix and optional ACT
+        help.
+      supports: Run constraint=Check previews. Run installs ipa-client, changes client configuration, IdM hosts and requested
+        group memberships.
   - name: Linux - software inventory
     playbook: playbooks/linux_sw_inventory.yml
     credentials: [machine]

@@ -1,0 +1,167 @@
+---
+- name: IdM | keep the coded failure and drop Ansible's copy of the failed task
+  ansible.builtin.set_fact:
+    _ij_summary: >-
+      {{ ansible_failed_result.msg if ansible_failed_result.msg | default('') is match('^SA-IDMJ-') else _ij_issue }}
+    _ij_answer: "{{ _ij_api }}"
+    _ij_cleanup: []
+    _ij_rc: "{{ _ij_install.rc | default(-1) }}"
+    _ij_partial: >-
+      {{ _ij_install.rc | default(-1) == 1 and ((_ij_install.stdout | default('') ~ _ij_install.stderr | default(''))
+         is search('(?i)ipa-client-install +--uninstall')) }}
+    ansible_failed_result: {}
+    ansible_failed_task: {}
+  no_log: true
+
+- name: IdM | find the first error from this installation before any cleanup
+  ansible.builtin.command:
+    argv: ["{{ ansible_python_interpreter }}", -c, "{{ lookup('ansible.builtin.file', role_path ~ '/files/diagnostics.py') }}", client]
+    stdin: >-
+      {{ dict(inode=_ij_offset.stat.inode | default(-1), offset=_ij_offset.stat.size | default(0),
+              stderr=_ij_install.stderr | default(''), otp=(_ij_install.cmd | default([]) | last | default('') | regex_replace('^--password=', ''))) | to_json }}
+  register: _ij_log
+  failed_when: false
+  changed_when: false
+  no_log: true
+  when: _ij_rc | int >= 0
+
+- name: IdM | read the matching minutes on the enrolled IdM server
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('ansible.builtin.file', role_path ~ '/files/diagnostics.py') }}", server, "{{ _ij_started }}"]
+  delegate_to: "{{ idm_join_server_inventory_name }}"
+  register: _ij_remote
+  environment:
+    LC_ALL: C
+  ignore_unreachable: true
+  ignore_errors: true
+  failed_when: false
+  changed_when: false
+  no_log: true
+  when:
+    - not ansible_check_mode
+    - idm_join_server_inventory_name | length > 0
+    - idm_join_server_inventory_name in groups['all']
+    - idm_join_server_inventory_name not in groups.get('site_excluded', [])
+
+- name: IdM | keep only cleaned evidence
+  ansible.builtin.set_fact:
+    _ij_cause: "{{ _details.cause | default('Check the client installer log.') | replace(_password, '[redacted]') | replace(_session, '[redacted]') }}"
+    _ij_tail: "{{ _details.tail | default('') | replace(_password, '[redacted]') | replace(_session, '[redacted]') }}"
+    _ij_server_lines: >-
+      {{ '' if _ij_remote.skipped | default(false) else
+         ((_ij_remote.stdout | replace(_password, '[redacted]') | replace(_session, '[redacted]') | replace(_otp, '[redacted]'))
+          if _ij_remote.rc | default(-1) == 0 else 'Could not read logs. Check the server login and sudo rights.') }}
+    _ij_install: {}
+    _ij_log: {}
+    _ij_remote: {}
+    _ij_rpc: {}
+  vars:
+    _details: "{{ (_ij_log.stdout | from_json) if _ij_log.rc | default(-1) == 0 else {} }}"
+    _password: "{{ lookup('ansible.builtin.env', 'IDM_PASSWORD') or 'NO_IDM_PASSWORD' }}"
+    _session: "{{ _ij_login.cookies.ipa_session | default('NO_IDM_SESSION', true) }}"
+    _otp: "{{ _ij_install.cmd | default([]) | last | default('NO_HOST_PASSWORD', true) | regex_replace('^--password=', '') }}"
+  no_log: true
+
+- name: IdM | verify membership even after a nonzero installer exit
+  ansible.builtin.include_tasks:
+    file: probe.yml
+    apply:
+      ignore_errors: true
+  vars:
+    _ij_mode: proof
+  when: _ij_rc | int > 0
+
+- name: IdM | distinguish an unfinished step from a failed join
+  ansible.builtin.set_fact:
+    _ij_late: "{{ _ij_rc | int > 0 and _ij_state.healthy | default(false) and _ij_state.name == _ij_host }}"
+    _ij_identity: "{{ _ij_state.error | default('') is match('^SA-IDMJ-15:') }}"
+
+- name: IdM | name the unfinished step and preserve the working client
+  ansible.builtin.set_fact:
+    _ij_summary: "SA-IDMJ-17: Joined, but the installer stopped at a later step: {{ _ij_cause }} See IDM_JOIN.md#sa-idmj-17"
+  when: _ij_late
+
+- name: IdM | remember the unfinished step for the next run
+  ansible.builtin.copy:
+    content: "{{ _ij_cause }}\n"
+    dest: /var/lib/site-automation-idm-join.pending
+    mode: '0600'
+  when: _ij_late
+  register: _ij_marker
+  ignore_errors: true
+
+- name: IdM | remove only memberships added here
+  ansible.builtin.include_tasks: undo_api.yml
+  loop: "{{ _ij_added }}"
+  loop_control:
+    loop_var: _ij_group
+  vars:
+    _ij_method: hostgroup_remove_member
+    _ij_key: "{{ _ij_group }}"
+    _ij_options:
+      host: ["{{ _ij_host }}"]
+
+- name: IdM | invalidate only a password issued by this run
+  ansible.builtin.include_tasks: undo_api.yml
+  vars:
+    _ij_method: host_mod
+    _ij_options: {setattr: ['userpassword=']}
+    _ij_allowed: [4202]
+  when: _ij_issued and _ij_rc | int != 0 and not _ij_late
+
+- name: IdM | clear all credentialed replies before diagnostics and ACT
+  ansible.builtin.include_tasks: discard.yml
+
+# rc 3 means "already configured", even when the message suggests uninstalling.
+- name: IdM | undo our failed proof or partial install only
+  ansible.builtin.command: ipa-client-install --uninstall --unattended
+  register: _ij_undo
+  failed_when: false
+  when: not _ij_late and not _ij_identity and (_ij_rc | int == 0 or _ij_partial)
+
+- name: IdM | give the operator the first cause with the code
+  ansible.builtin.set_fact:
+    _ij_summary: >-
+      {{ ('SA-IDMJ-13: ' ~ _ij_cause ~ ' See IDM_JOIN.md#sa-idmj-13')
+         if _ij_rc | int > 0 and not _ij_late else _ij_summary }}
+      {{ _ij_answer if _ij_summary is match('^SA-IDMJ-1[01]:') else '' }}
+      {{ 'IdM entry left in place for ' ~ _ij_host ~ '.' if _ij_created else '' }}
+      {{ 'Could not save the unfinished step.' if _ij_marker is failed else '' }}
+      {{ 'Check cleanup in IdM.' if _ij_cleanup else '' }}
+      {{ 'Check client uninstall.' if _ij_undo.rc | default(0) not in [0, 2] else '' }}
+
+- name: IdM | show the cause and cleanup status
+  ansible.builtin.debug:
+    msg: |-
+      Cause: {{ _ij_summary }}
+      Client {{ _ij_state | default({}) }}. Installer rc {{ _ij_rc }}. Cleanup {{ _ij_cleanup }}. Uninstall rc {{ _ij_undo.rc | default('not needed') }}.
+      {{ _ij_tail }}
+      FULL LOG: /var/log/ipaclient-install.log
+
+- name: IdM | show server evidence
+  ansible.builtin.debug:
+    msg: "On the IdM server: {{ _ij_server_lines }}"
+  when: _ij_server_lines | length > 0
+
+- name: IdM | always return the original failure even if ACT is unavailable
+  block:
+    - name: IdM | explain the failure with ACT when requested
+      ansible.builtin.include_role:
+        name: site_act
+      vars:
+        site_act_level: explain
+        site_findings:
+          - {check: idm_join, severity: critical, summary: "{{ _ij_summary }}", hint: ''}
+        site_act_evidence_text: |-
+          {{ _ij_summary }}
+          API {{ _ij_answer }}
+          Client {{ _ij_state | default({}) }}
+          Installer rc {{ _ij_rc }}
+          {{ _ij_tail }}
+          {{ 'On the IdM server: ' ~ _ij_server_lines if _ij_server_lines else '' }}
+      when: not ansible_check_mode and use_act | default(false) | bool
+
+  always:
+    - name: IdM | fail this host
+      ansible.builtin.fail:
+        msg: "{{ _ij_summary | trim }}"

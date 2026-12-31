@@ -1,0 +1,31 @@
+---
+# New full names, separated by commas or newlines. Used for this run only.
+idm_join_new_hosts: ""
+# Optional exact inventory selections for repairs.
+idm_join_hosts: []
+# Existing IdM host groups, separated by commas, or a list. Added at enrollment only.
+idm_join_hostgroups: ""
+# Allow a broken client of this realm to be uninstalled and enrolled again. A new host needs no repair.
+idm_join_again: "no"
+# IdM server's own full name from the IdM inventory credential. If empty, discover by LDAP SRV in the EE.
+idm_join_server: "{{ lookup('ansible.builtin.env', 'IDM_SERVER') }}"
+# Inventory name for read-only failure evidence. Empty disables it.
+idm_join_server_inventory_name: "{{ _ij_server | default(idm_join_server) }}"
+# Request an update of the job inventory's IdM source after a verified join.
+idm_join_sync_inventory: false
+# IdM DNS domain. Defaults to the domain of the configured server.
+idm_join_domain: "{{ idm_join_server.partition('.')[2] }}"
+# Kerberos realm of the IdM domain.
+idm_join_realm: "{{ idm_join_domain | upper }}"
+# CA file in the execution environment. An empty credential file uses system trust.
+idm_join_ca_path: "{{ lookup('ansible.builtin.env', 'IDM_CA_PATH') }}"
+# Existing IdM login to check with id. Use a user that is not local to the client.
+idm_join_test_user: admin
+# Only retry host_add with force when IdM reports a missing A/AAAA record.
+idm_join_allow_missing_dns: false
+# Create home directories on first login.
+idm_join_mkhomedir: true
+# Leave chrony as it is.
+idm_join_no_ntp: true
+# Ask SSSD to update DNS.
+idm_join_dns_update: false

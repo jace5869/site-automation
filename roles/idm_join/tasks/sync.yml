@@ -1,0 +1,23 @@
+---
+- name: IdM | ask AAP to start the IdM inventory source
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/sync.py"
+      - "{{ awx_inventory_id | default(tower_inventory_id | default('')) }}"
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+  changed_when: _ij_sync.rc | default(1) == 0
+  failed_when: false
+  ignore_unreachable: true
+  register: _ij_sync
+  no_log: true
+
+- name: IdM | report the optional sync separately
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'IdM inventory update started.' if _ij_sync.rc | default(1) == 0 else
+         'Joined. Could not start the inventory update. Check the AAP credential, source and sync permission.' }}

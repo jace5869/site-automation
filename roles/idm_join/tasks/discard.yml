@@ -1,0 +1,12 @@
+---
+- name: IdM | discard session, command arguments and raw results
+  ansible.builtin.set_fact:
+    _ij_login: {}
+    _ij_rpc: {}
+    _ij_bundle: {}
+    _ij_log: {}
+    _ij_remote: {}
+    _ij_install: {}
+    ansible_failed_result: {}
+    ansible_failed_task: {}
+  no_log: true

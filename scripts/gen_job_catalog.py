@@ -79,6 +79,7 @@ KINDS = [("Machine (Windows)", "machine_windows"), ("Red Hat Ansible Automation 
          ("Report database", "report_db"),
          ("SolarWinds (manage nodes)", "solarwinds_manage"),     # Windows - schedule a restart: unmanage the node (a write)
          ("Teams webhook", "teams"), ("STIG Manager API (writer)", "stigman_api_writer"), ("NetApp ONTAP (write)", "ontap_write"),
+         ("IdM inventory", "idm_join"),   # same type as inventory sync, separate write credential
          ("Machine", "machine")]   # writer: 1.83.0, CREDS; ontap_write: 1.123.0, CREDS
 OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 
@@ -92,6 +93,7 @@ LAUNCH_DOCS = {
     "Site portal - refresh LDAP login": {"ask_job_type": True, "allow_simultaneous": False},
     "Site portal - refresh ACT key": {"ask_job_type": True, "allow_simultaneous": False},
     "Linux - grow volume": {"ask_variables": True, "ask_job_type": True},
+    "Linux - join IdM": {"ask_limit": False, "job_type": "run", "ask_job_type": True, "allow_simultaneous": False},
     "Linux - PCP enable": {"ask_variables": True, "ask_job_type": True},
     "Podman - container inventory": {"ask_variables": True, "allow_simultaneous": False},
     "Podman - container action": {"ask_variables": True, "ask_job_type": True},
@@ -258,6 +260,17 @@ SURVEYS = {
     "ServiceNow - demand publish": [
         {"question_name": "Confirmed publish request ID", "variable": "demands_publish_id",
          "type": "text", "required": False, "min": 0, "max": 19}],
+    "Linux - join IdM": [
+        {"question_name": "New server's full name (not in the inventory yet)", "variable": "idm_join_new_hosts",
+         "type": "textarea", "required": False, "min": 0, "max": 4096,
+         "question_description": "Separate lower-case full names with commas or new lines. Leave Limit empty."},
+        {"question_name": "or a server that is already in the inventory", "variable": "idm_join_hosts", "type": "multiselect",
+         "choices": ["(refresh inventory with AAP - set up job templates)"], "required": False},
+        {"question_name": "IdM host groups (optional, separated by commas)", "variable": "idm_join_hostgroups",
+         "type": "text", "required": False, "min": 0},
+        {"question_name": "Join again (repair or replace an unused password)", "variable": "idm_join_again",
+         "type": "multiplechoice", "choices": ["no", "yes"], "default": "no", "required": True},
+        _ACT_QUESTIONS[0]],
     "Linux - PCP enable": [
         {"question_name": label, "variable": key, "type": "multiplechoice", "required": True,
          "choices": ["No", "Yes"], "default": default}

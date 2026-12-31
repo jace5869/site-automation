@@ -1,0 +1,8 @@
+---
+galaxy_info:
+  author: site automation
+  role_name: idm_join
+  description: Check, enroll and verify a Linux client of Red Hat IdM.
+  license: MIT
+  min_ansible_version: "2.16"
+dependencies: []

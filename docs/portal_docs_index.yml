@@ -233,6 +233,13 @@
     "area": "Reports"
   },
   {
+    "slug": "idm-join",
+    "file": "IDM_JOIN.md",
+    "title": "Linux - join IdM",
+    "lead": "Check and enroll Linux hosts in Identity Management from AAP.",
+    "area": "AAP"
+  },
+  {
     "slug": "idm-inventory",
     "file": "IDM_INVENTORY.md",
     "title": "IdM inventory",

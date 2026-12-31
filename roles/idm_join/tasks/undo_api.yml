@@ -1,0 +1,9 @@
+---
+- name: IdM | a cleanup error must not prevent client cleanup
+  block:
+    - name: IdM | undo one change
+      ansible.builtin.include_tasks: rpc.yml
+  rescue:
+    - name: IdM | list any cleanup still needed
+      ansible.builtin.set_fact:
+        _ij_cleanup: "{{ _ij_cleanup + [_ij_issue ~ ' ' ~ _ij_api] }}"

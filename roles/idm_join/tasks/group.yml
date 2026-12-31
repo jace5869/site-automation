@@ -1,0 +1,13 @@
+---
+- name: IdM | add one membership
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    _ij_method: hostgroup_add_member
+    _ij_key: "{{ _ij_group }}"
+    _ij_options:
+      host: ["{{ _ij_host }}"]
+
+- name: IdM | record only a confirmed addition
+  ansible.builtin.set_fact:
+    _ij_added: "{{ _ij_added + [_ij_group] }}"
+  when: not _ij_already_member

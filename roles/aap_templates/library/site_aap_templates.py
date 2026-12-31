@@ -926,8 +926,32 @@ class Templates(object):
                 have = dict(have or {})
                 spec = list(have.get("spec") or [])
                 got = [str(q.get("variable")) for q in spec]
+                # Enrollment is limited to exact names. Rebuild the choices from the actual
+                # template inventory on every setup, without retaining any preselected hosts.
+                refresh_hosts = False
+                for question in qs:
+                    if question["variable"] != "idm_join_hosts":
+                        continue
+                    status, template = self.api.call("GET", path)
+                    if status != 200 or not template.get("inventory"):
+                        raise RuntimeError("Cannot read the inventory for Linux - join IdM")
+                    hosts = self.all("inventories/%d/hosts/?enabled=true" % int(template["inventory"]))
+                    choices = sorted({h["name"] for h in hosts if h.get("name") and h["name"] != "localhost"})
+                    question["choices"] = choices or question["choices"]
+                    # Upgrade the old required picker and keep both optional inputs first.
+                    pair = qs[:2]
+                    rest = [q for q in spec if q.get("variable") not in ("idm_join_hosts", "idm_join_new_hosts")]
+                    current = [dict(q) for q in spec[:2]]
+                    for q in current:
+                        if q.get("type") == "multiselect" and isinstance(q.get("choices"), str):
+                            q["choices"] = q["choices"].splitlines()
+                    if got and (len(current) != 2 or any(
+                            any(old.get(k) != v for k, v in new.items()) for old, new in zip(current, pair))):
+                        spec = pair + rest
+                        got = [q["variable"] for q in spec]
+                        refresh_hosts = True
                 add = [q for q in qs if q["variable"] not in got]
-                refresh = False
+                refresh = refresh_hosts
                 remove_team = False
                 if "cert_request_team" in got and any(q["variable"] == "cert_request_team" for q in e["survey"]):
                     idx = got.index("cert_request_team")
@@ -962,7 +986,8 @@ class Templates(object):
                 tail = ("; would turn its survey on" if self.check else "; its survey turned on") if turn_on else (
                     "; its survey is off: left off (aap_templates_overwrite: true turns it on)" if left_off else "")
                 if refresh:
-                    tail += "; would refresh cert_request_team choices" if self.check else "; refreshed cert_request_team choices"
+                    key = "idm_join_hosts" if refresh_hosts else "cert_request_team"
+                    tail += ("; would refresh " if self.check else "; refreshed ") + key + " choices"
                 if remove_team:
                     tail += "; would remove cert_request_team" if self.check else "; removed cert_request_team"
                 if self.check:                  # its questions as they will be: there (on) and added

@@ -108,6 +108,7 @@ Approvals**, and in the workflow job's view.
 | STIG drift report | a host drifted from its checklist, or fails a rule it passed last time | the findings | ServiceNow tickets (**always**) |
 | STIG recheck - check (`check_stig_update_workflow: true`) | reviews to write to STIG Manager (NEEDS APPROVAL) | the reviews (`stigman_update_plan`) | the gate (**on fail**), an approval, then STIG Manager - update |
 | Network performance report | loss, latency, a refused port, drops or an OCSP responder over its limits | the findings | ServiceNow tickets (**always**) |
+| [Linux - join IdM](IDM_JOIN.md) | a prerequisite, enrollment or proof fails | per-host job output | Check first, then Run on demand |
 | Troubleshoot / Windows troubleshoot | never for findings (a look, not a verdict) | the findings | a health check, tickets if you want them |
 | Patch hosts / Windows patch | a host fails, or its services do not come back | - | a health check (**always**) |
 | Apply approved ACT fix | the problem is still there | the findings of the re-check | ServiceNow tickets (**always**) |

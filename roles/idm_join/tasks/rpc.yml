@@ -1,0 +1,66 @@
+---
+- name: IdM | identify the operation
+  ansible.builtin.set_fact:
+    _ij_issue: >-
+      SA-IDMJ-11: {{ _ij_method }} failed for {{ _ij_key | default(_ij_host) }}.
+      Check host enrollment, DNS, groups and the service role. See IDM_JOIN.md#sa-idmj-11
+
+- name: IdM | JSON-RPC from the execution environment
+  ansible.builtin.uri:
+    url: "{{ _ij_url }}/session/json"
+    method: POST
+    headers:
+      Accept: application/json
+      Referer: "{{ _ij_url }}"
+      Cookie: "ipa_session={{ _ij_login.cookies.ipa_session }}"
+    body_format: json
+    body:
+      method: "{{ _ij_method }}"
+      params: [["{{ _ij_key | default(_ij_host) }}"], "{{ _ij_options }}"]
+      id: 0
+    ca_path: "{{ _ij_ca or omit }}"
+    validate_certs: true
+    follow_redirects: none
+    use_netrc: false
+    use_proxy: false
+    return_content: true
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+  register: _ij_rpc
+  failed_when: false
+  no_log: true
+
+# FreeIPA can return HTTP 200 on failure and can include secrets in the result.
+- name: IdM | keep only the API status and error class for evidence
+  ansible.builtin.set_fact:
+    _ij_already_member: >-
+      {{ _ij_method == 'hostgroup_add_member' and _ij_rpc.json.result.completed | default(-1) == 0
+         and _failed | length == 1 and _failed[0] | length == 2 and _failed[0][0] | lower == _ij_host
+         and _failed[0][1] is search('(?i)already a member') }}
+    _ij_error: >-
+      {{ (_ij_rpc.json.error.code | default(-1) | int) if _ij_rpc.json.error | default(false)
+         else (0 if _ij_rpc.json.result | default(none) is mapping else -1) }}
+    _ij_api: >-
+      {{ _ij_method }} HTTP {{ _ij_rpc.status | default(-1) | int }}
+      {{ _ij_rpc.json.error.name | default('') | regex_replace('[^a-zA-Z]', '') }}
+      {{ _ij_rpc.json.error.code | default(-1) | int if _ij_rpc.json.error | default(false) else '' }}
+      {{ 'missing DNS A/AAAA record' if _ij_rpc.json.error.code | default(0) == 4019 else '' }}
+      {{ 'members changed ' ~ (_ij_rpc.json.result.completed | default(0) | int) if 'member' in _ij_method else '' }}
+  vars:
+    _failed: "{{ _ij_rpc.json.result.failed.member.host | default([]) }}"
+  no_log: true
+
+- name: IdM | require a complete reply
+  ansible.builtin.assert:
+    that:
+      - _ij_rpc.status | default(-1) == 200
+      - _ij_error | int == 0 or _ij_error | int in _ij_allowed | default([])
+      - "'member' not in _ij_method or _ij_rpc.json.result.completed | default(0) == 1 or _ij_already_member"
+      - "_ij_error | int != 0 or _ij_rpc.json.result.result is mapping"
+    quiet: true
+    fail_msg: "{{ _ij_issue }}"
+  no_log: true
+  changed_when: _ij_error | int == 0 and _ij_method != 'host_show' and not _ij_already_member

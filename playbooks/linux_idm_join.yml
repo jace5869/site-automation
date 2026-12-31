@@ -1,0 +1,90 @@
+---
+- name: Leave out the hosts of site_exclude_hosts
+  ansible.builtin.import_playbook: site_exclude.yml
+
+# The first matching host stands in for localhost if a Limit would hide it.
+# Only controller actions here. No SSH or writes to the inventory source.
+- name: IdM | select exact names for this run
+  hosts: "{{ 'localhost' if ansible_limit is not defined else 'all:localhost' }}"
+  connection: local
+  gather_facts: false
+  run_once: true
+  any_errors_fatal: true
+  vars:
+    _ij_input: "{{ idm_join_new_hosts | default('') }}"
+    _ij_picks: "{{ idm_join_hosts | default([], true) }}"
+    _ij_domain: "{{ idm_join_domain | default((idm_join_server | default(lookup('ansible.builtin.env', 'IDM_SERVER'))).partition('.')[2]) }}"
+    _ij_label: '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+  tasks:
+    - name: IdM | require text and exact inventory choices
+      ansible.builtin.assert:
+        that:
+          - _ij_input is string
+          - _ij_picks is sequence and _ij_picks is not string and _ij_picks is not mapping
+          - _ij_picks | difference(groups['all']) | length == 0
+          - "'localhost' not in _ij_picks"
+          - not groups.get('idm_join_selected', [])
+        quiet: true
+        fail_msg: "SA-IDMJ-01: Check the names and refresh the survey with AAP - set up job templates. See IDM_JOIN.md#sa-idmj-01"
+
+    - name: IdM | separate typed names
+      ansible.builtin.set_fact:
+        _ij_typed: >-
+          {{ _ij_input.replace('\n', ',').split(',') | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list }}
+      delegate_to: localhost
+      delegate_facts: true
+
+    - name: IdM | require a selection and lower-case full names
+      ansible.builtin.assert:
+        that:
+          - _typed | length + _ij_picks | length > 0
+          - not _typed or _ij_domain is match('^' ~ _ij_label ~ '(?:[.]' ~ _ij_label ~ ')+$')
+          # Any DNS domain: IdM enrolls hosts outside its own domain too, only realm and server come from the settings.
+          - _typed | reject('match', '^(?=.{1,253}$)(?!localhost[.])(?:' ~ _ij_label ~ '[.])+' ~ _ij_label ~ '$') | list | length == 0
+        quiet: true
+        fail_msg: "SA-IDMJ-01: Enter lower-case full names (server.domain) or pick inventory hosts. See IDM_JOIN.md#sa-idmj-01"
+      vars:
+        _typed: "{{ hostvars['localhost']._ij_typed }}"
+
+    - name: IdM | keep existing host variables and inherit inventory defaults for new names
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: idm_join_selected
+      loop: "{{ (hostvars['localhost']._ij_typed + _ij_picks) | unique | list }}"
+      changed_when: false
+
+- name: IdM | apply site exclusions to the new names too
+  ansible.builtin.import_playbook: site_exclude.yml
+
+- name: IdM | check the actual host set after add_host
+  hosts: all:localhost
+  gather_facts: false
+  run_once: true
+  any_errors_fatal: true
+  tasks:
+    - name: IdM | refuse a Limit that hides any selected host
+      ansible.builtin.assert:
+        that: groups['idm_join_selected'] | difference(ansible_play_hosts_all) | length == 0
+        quiet: true
+        fail_msg: "SA-IDMJ-19: The Limit excludes a requested host. Leave Limit empty. See IDM_JOIN.md#sa-idmj-19"
+
+- name: Linux - join IdM
+  hosts: "idm_join_selected{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Linux hosts only
+      ansible.builtin.include_role:
+        name: site_findings
+        tasks_from: os_guard.yml
+  roles:
+    - role: idm_join
+  post_tasks:
+    - name: IdM | request one inventory update after successful joins
+      ansible.builtin.include_role:
+        name: idm_join
+        tasks_from: sync.yml
+      run_once: true
+      when:
+        - not ansible_check_mode and idm_join_sync_inventory | bool
+        - ansible_play_hosts | map('extract', hostvars, '_ij_verified') | select | list | length > 0

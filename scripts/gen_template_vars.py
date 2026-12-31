@@ -176,6 +176,7 @@ aap_templates_credentials:
   # report_db_reader: Report database (reader)  # 1.101.2: the read-only account report_reader, for the portal's deploy
   # ontap: NetApp ONTAP read-only               # the NetApp reports and the volume list
   # ontap_write: NetApp ONTAP write             # 1.123.0: NetApp - expand a volume (an account that may grow volumes and LUNs)
+  # idm_join: IdM join                         # IdM inventory type, separate account with host write rights
   # solarwinds_manage: SolarWinds manage nodes  # Windows - schedule a restart: unmanage the node (an account that may manage nodes)
 ## The execution environment of each kind (all, windows, network); a kind left out: the project's
 # aap_templates_ee: {all: "All-in-one EE", windows: "Windows EE", network: "Network EE"}
@@ -431,6 +432,7 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 ## Read-only; the job stays green. Its limits are disk_report_warn_pct / disk_report_crit_pct (85, 90; in the
 ## check_disk part below), not check_disk_warn_pct / check_disk_crit_pct (the health check's)
 """),
+    "linux_idm_join.yml": ("Linux - join IdM", "Machine, IdM inventory, ACT model key (with use_act), Red Hat Ansible Automation Platform (with idm_join_sync_inventory)", "", ""),
     "linux_pcp_enable.yml": ("Linux - PCP enable", "Machine", "", ""),
     "podman_inventory.yml": ("Podman - container inventory", "Machine, Report database", "", """\
 ## Set the Limit to the Linux container hosts. Each run stores a Podman inventory snapshot in the report database.

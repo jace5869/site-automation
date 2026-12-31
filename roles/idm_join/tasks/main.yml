@@ -1,0 +1,128 @@
+---
+- name: IdM | start with no changes to undo
+  ansible.builtin.set_fact:
+    _ij_created: false
+    _ij_added: []
+    _ij_verified: false
+    _ij_issued: false
+    _ij_started: "{{ now(fmt='%s') }}"
+    _ij_min_minor: "{{ 9 if ansible_version.minor >= 20 else 8 if ansible_version.minor >= 18 else 7 if ansible_version.minor >= 17 else 6 }}"
+    _ij_api: 'API not called'
+    _ij_issue: 'SA-IDMJ-04: Check the domain, realm, server, test login and group names. See IDM_JOIN.md#sa-idmj-04'
+    _ij_groups: >-
+      {{ (idm_join_hostgroups.split(',') if idm_join_hostgroups is string else idm_join_hostgroups)
+         | map('trim') | map('lower') | reject('equalto', '') | unique | list }}
+
+- name: IdM | check, enroll and prove this client
+  block:
+    - name: IdM | check site settings
+      ansible.builtin.assert:
+        that:
+          - idm_join_domain is match('^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$')
+          - idm_join_realm is match('^[A-Z0-9][A-Z0-9.-]+$')
+          - _ij_groups | reject('match', '^[a-zA-Z0-9_.-]+$') | list | length == 0
+        quiet: true
+        fail_msg: "{{ _ij_issue }}"
+
+    - name: IdM | look up LDAP servers in the execution environment when none was supplied
+      ansible.builtin.command:
+        argv: [dig, +short, +time=4, +tries=1, SRV, "_ldap._tcp.{{ idm_join_domain }}."]
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_become: false
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      register: _ij_srv
+      when: not idm_join_server
+
+    - name: IdM | use one server for the whole enrollment
+      ansible.builtin.set_fact:
+        _ij_server: >-
+          {{ idm_join_server or (_ij_srv.stdout_lines | default([]) | select('match', '^[0-9]+ +[0-9]+ +389 +')
+             | sort | first | default('') | split(' ') | last | lower | regex_replace('[.]$', '')) }}
+        _ij_issue: 'SA-IDMJ-05: Set the IdM server FQDN or check LDAP SRV and dig in the EE. See IDM_JOIN.md#sa-idmj-05'
+
+    - name: IdM | only a server name, never a URL, user name or redirect
+      ansible.builtin.assert:
+        that:
+          - not _ij_server or _ij_server is match('^[a-z0-9][a-z0-9.-]*[.][a-z][a-z0-9-]*$')
+          - not _ij_server or idm_join_server | length > 0 or _ij_server.endswith('.' ~ idm_join_domain)
+        quiet: true
+        fail_msg: "{{ _ij_issue }}"
+
+    - name: IdM | check reachability and Python
+      ansible.builtin.include_tasks: reach.yml
+
+    - name: IdM | read the current membership and check prerequisites on the client
+      ansible.builtin.include_tasks: probe.yml
+      vars:
+        _ij_mode: check
+
+    - name: IdM | keep the starting state
+      ansible.builtin.set_fact:
+        _ij_before: "{{ _ij_state }}"
+        _ij_host: "{{ _ij_state.name }}"
+        _ij_issue: >-
+          {{ _ij_state.error or
+          'SA-IDMJ-09: Broken membership. Check the keytab, SSSD and test user before choosing Join again. See IDM_JOIN.md#sa-idmj-09' }}
+
+    - name: IdM | client state, DNS, clock and crypto policy
+      ansible.builtin.debug:
+        msg: >-
+          {{ _ij_before }}. RHEL 9/10 with FIPS or STIG policy needs compatible IdM TLS and Kerberos encryption.
+          Keep the site policy in place.
+
+    - name: IdM | never enroll a different machine from the one requested
+      ansible.builtin.assert:
+        that: inventory_hostname == _ij_host
+        quiet: true
+        fail_msg: "SA-IDMJ-02: Host name differs from the requested full name. Check DNS and hostname. See IDM_JOIN.md#sa-idmj-02"
+      when: inventory_hostname in hostvars['localhost']._ij_typed or '.' in inventory_hostname
+
+    - name: IdM | stop before making any change
+      ansible.builtin.assert:
+        that:
+          - not _ij_before.error
+          - _ij_before.healthy or _ij_server | length > 0
+          - _ij_before.healthy or not _ij_before.joined or idm_join_again | bool
+        quiet: true
+        fail_msg: "{{ _ij_issue }}"
+
+    - name: IdM | report the unfinished step even when membership works
+      ansible.builtin.fail:
+        msg: >-
+          SA-IDMJ-17: Previously joined, but the installer stopped at a later step: {{ _ij_before.pending }}.
+          Check that step before choosing Join again. See IDM_JOIN.md#sa-idmj-17
+      when: _ij_before.pending | default('') | length > 0 and not idm_join_again | bool
+
+    - name: IdM | already enrolled
+      ansible.builtin.debug:
+        msg: "{{ _ij_host }} already joined to {{ idm_join_realm }} and healthy. No change."
+      when: _ij_before.healthy and _ij_before.pending | default('') | length == 0
+
+    - name: IdM | Check ends here
+      ansible.builtin.debug:
+        msg: >-
+          Would ensure ipa-client, look up or create {{ _ij_host }} on {{ _ij_server }},
+          {{ 'remove the broken client and ' if _ij_before.joined else '' }}join {{ idm_join_realm }}
+          with a one-time password, verify the client and add missing memberships {{ _ij_groups }}.
+      when: ansible_check_mode and (not _ij_before.healthy or _ij_before.pending | default('') | length > 0)
+
+    - name: IdM | run only for a client that needs enrollment
+      ansible.builtin.include_tasks: enroll.yml
+      when: not ansible_check_mode and (not _ij_before.healthy or _ij_before.pending | default('') | length > 0)
+  rescue:
+    - name: IdM | diagnose and undo only this attempt
+      ansible.builtin.include_tasks: failure.yml
+  always:
+    - name: IdM | discard session and enrollment secrets
+      ansible.builtin.include_tasks: discard.yml
+
+    - name: IdM | remove this run's public CA copy
+      ansible.builtin.file:
+        path: "{{ _ij_temp.path }}"
+        state: absent
+      when: _ij_temp.path is defined

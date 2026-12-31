@@ -74,6 +74,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | Linux - auditd tuning | `playbooks/auditd_tuning.yml` | [auditd_tuning.yml](auditd_tuning.yml) |
 | Linux - disk space report | `playbooks/disk_report.yml` | [disk_report.yml](disk_report.yml) |
 | Linux - grow volume | `playbooks/lvm_grow.yml` | [lvm_grow.yml](lvm_grow.yml) |
+| Linux - join IdM | `playbooks/linux_idm_join.yml` | [linux_idm_join.yml](linux_idm_join.yml) |
 | Linux - PCP enable | `playbooks/linux_pcp_enable.yml` | [linux_pcp_enable.yml](linux_pcp_enable.yml) |
 | Linux - software inventory | `playbooks/linux_sw_inventory.yml` | [linux_sw_inventory.yml](linux_sw_inventory.yml) |
 | Linux - tmp cleanup | `playbooks/tmp_cleanup.yml` | [tmp_cleanup.yml](tmp_cleanup.yml) |

@@ -17,7 +17,7 @@ class Groups(unittest.TestCase):
     def test_entire_catalog(self):
         catalog = yaml.safe_load((ROOT / "aap/job_templates.yml").read_text())
         rows = catalog["job_templates"] + catalog["workflows"]
-        self.assertEqual(len(rows), 282)        # 1.208.0: VM - resize, a workflow and its two jobs
+        self.assertEqual(len(rows), 283)        # Linux - join IdM; 1.208.0: VM - resize, a workflow and its two jobs
         self.assertEqual(list(groups.LABELS), "linux windows stig storage certs network tickets act admin other".split())
         for row in rows:
             area, source = sp.rules.area_for(row["name"], name_areas={row["name"].casefold(): row["area"]})

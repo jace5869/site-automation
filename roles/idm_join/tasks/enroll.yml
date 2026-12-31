@@ -1,0 +1,243 @@
+---
+- name: IdM | login and server trust
+  ansible.builtin.set_fact:
+    _ij_issue: 'SA-IDMJ-10: Check the IdM credential, server name and CA file in AAP. See IDM_JOIN.md#sa-idmj-10'
+
+- name: IdM | use system trust when AAP wrote an empty CA file
+  ansible.builtin.set_fact:
+    _ij_ca: "{{ idm_join_ca_path if idm_join_ca_path and lookup('ansible.builtin.file', idm_join_ca_path) | trim else '' }}"
+    _ij_url: "https://{{ _ij_server }}/ipa"
+
+- name: IdM | require the service account in the execution environment
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', 'IDM_USER') | length > 0
+      - lookup('ansible.builtin.env', 'IDM_PASSWORD') | length > 0
+  no_log: true
+
+- name: IdM | log in from the execution environment
+  ansible.builtin.uri:
+    url: "{{ _ij_url }}/session/login_password"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      user: "{{ lookup('ansible.builtin.env', 'IDM_USER') }}"
+      password: "{{ lookup('ansible.builtin.env', 'IDM_PASSWORD') }}"
+    headers:
+      Accept: text/plain
+      Referer: "{{ _ij_url }}"
+    ca_path: "{{ _ij_ca or omit }}"
+    validate_certs: true
+    follow_redirects: none
+    use_netrc: false
+    use_proxy: false
+  register: _ij_login
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+  failed_when: false
+  no_log: true
+
+- name: IdM | explain login failures without printing credentials, cookies or response bodies
+  ansible.builtin.set_fact:
+    _ij_api: >-
+      login HTTP {{ _ij_login.status | default(-1) | int }}.
+      {{ {'password-expired': 'Password expired. Log in to the IdM web UI once and update the AAP password.',
+          'invalid-password': 'Check the user name and password.',
+          'denied': 'Unlock or enable the account.'}.get(_ij_login.x_ipa_rejection_reason | default(''),
+          'Use the actual server FQDN and trusted CA. Redirects are refused.' if not _ij_login.cookies.ipa_session | default('') else 'Session received.') }}
+  no_log: true
+
+- name: IdM | require an IdM session
+  ansible.builtin.assert:
+    that:
+      - _ij_login.status | default(-1) == 200
+      - _ij_login.cookies.ipa_session | default('') | length > 0
+    fail_msg: "{{ _ij_issue }}"
+    quiet: true
+  no_log: true
+
+- name: IdM | get the public IPA CA over verified HTTPS for unattended enrollment
+  ansible.builtin.uri:
+    url: "{{ _ij_url }}/config/ca.crt"
+    ca_path: "{{ _ij_ca or omit }}"
+    validate_certs: true
+    follow_redirects: none
+    use_netrc: false
+    use_proxy: false
+    return_content: true
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+  register: _ij_bundle
+  failed_when: false
+  no_log: true
+
+- name: IdM | record the CA download status
+  ansible.builtin.set_fact:
+    _ij_api: "ca.crt HTTP {{ _ij_bundle.status | default(-1) | int }}. Check the IdM CA certificate and server trust."
+
+- name: IdM | require a CA certificate
+  ansible.builtin.assert:
+    that:
+      - _ij_bundle.status | default(-1) == 200
+      - "'BEGIN CERTIFICATE' in (_ij_bundle.content | default(''))"
+    quiet: true
+    fail_msg: "{{ _ij_issue }}"
+  no_log: true
+
+- name: IdM | look for this host
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    _ij_method: host_show
+    _ij_options: {all: true}
+    _ij_allowed: [4001]
+
+- name: IdM | remember existing direct memberships
+  ansible.builtin.set_fact:
+    _ij_missing: "{{ _ij_error | int == 4001 }}"
+    _ij_existing: "{{ _ij_rpc.json.result.result.memberof_hostgroup | default([]) | map('lower') | list }}"
+    _ij_staged: "{{ _ij_rpc.json.result.result.has_password | default(false) }}"
+    _ij_enrolled: "{{ _ij_rpc.json.result.result.has_keytab | default(false) }}"
+  no_log: true
+
+- name: IdM | leave a staged password alone unless replacement was requested
+  ansible.builtin.assert:
+    that: not _ij_staged or idm_join_again | bool
+    quiet: true
+    fail_msg: "SA-IDMJ-16: IdM has an unused host password. Check ownership before choosing Join again. See IDM_JOIN.md#sa-idmj-16"
+
+- name: IdM | protect another client's working key
+  ansible.builtin.assert:
+    that: not _ij_enrolled or (_ij_before.configured and _ij_before.keytab | default(false) and idm_join_again | bool)
+    quiet: true
+    fail_msg: "SA-IDMJ-09: IdM already has a key for {{ _ij_host }}. Check the host in IdM. See IDM_JOIN.md#sa-idmj-09"
+
+- name: IdM | create only a missing host, with the normal DNS check first
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    _ij_method: host_add
+    _ij_options: {}
+    _ij_allowed: "{{ [4019] if idm_join_allow_missing_dns | bool else [] }}"
+  when: _ij_missing
+
+- name: IdM | missing DNS record confirmed by IdM and allowed by the site
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    _ij_method: host_add
+    _ij_options: {force: true}
+  when: _ij_missing and _ij_error | int == 4019 and idm_join_allow_missing_dns | bool
+
+- name: IdM | remember a new host even if installation fails
+  ansible.builtin.set_fact:
+    _ij_created: "{{ _ij_missing }}"
+    _ij_issue: 'SA-IDMJ-12: Check repositories, the CA copy and removal of any old client. See IDM_JOIN.md#sa-idmj-12'
+
+- name: IdM | install the client from the enabled repositories
+  ansible.builtin.dnf:
+    name: ipa-client
+    state: present
+
+- name: IdM | reserve a temporary file for the public CA
+  ansible.builtin.tempfile:
+    state: file
+  register: _ij_temp
+
+- name: IdM | supply the verified CA to the client
+  ansible.builtin.copy:
+    content: "{{ _ij_bundle.content }}"
+    dest: "{{ _ij_temp.path }}"
+    mode: '0600'
+
+- name: IdM | remove the broken same-realm configuration only on explicit request
+  ansible.builtin.command: ipa-client-install --uninstall --unattended
+  when: _ij_before.joined and idm_join_again | bool
+  register: _ij_repair
+  failed_when: _ij_repair.rc not in [0, 2]
+  changed_when: _ij_repair.rc == 0
+
+- name: IdM | remember where this attempt starts in the installer log
+  ansible.builtin.stat:
+    path: /var/log/ipaclient-install.log
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _ij_offset
+
+- name: IdM | request a new single-use password just before installation
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    _ij_method: host_mod
+    _ij_options: {random: true}
+
+- name: IdM | require a nonempty host password
+  ansible.builtin.assert:
+    that:
+      - _ij_rpc.json.result.result.randompassword | default('') is string
+      - _ij_rpc.json.result.result.randompassword | default('') | length > 0
+    quiet: true
+  no_log: true
+
+- name: IdM | assemble public installation options
+  ansible.builtin.set_fact:
+    _ij_issue: 'SA-IDMJ-13: Enrollment failed. Check the installer log, CA and Kerberos policy. See IDM_JOIN.md#sa-idmj-13'
+    _ij_issued: true
+    _ij_args: >-
+      {{ ['ipa-client-install', '--unattended', '--hostname=' ~ _ij_host, '--server=' ~ _ij_server,
+          '--domain=' ~ idm_join_domain, '--realm=' ~ idm_join_realm, '--ca-cert-file=' ~ _ij_temp.path]
+          + (['--mkhomedir'] if idm_join_mkhomedir | bool else [])
+          + (['--no-ntp'] if idm_join_no_ntp | bool else [])
+          + (['--enable-dns-updates'] if idm_join_dns_update | bool else ['--no-dns-sshfp']) }}
+
+- name: IdM | enroll with the host password
+  ansible.builtin.command:
+    argv: "{{ _ij_args + ['--password=' ~ _ij_rpc.json.result.result.randompassword] }}"
+    expand_argument_vars: false
+  register: _ij_install
+  failed_when: false
+  no_log: true
+
+# Do not let the command and its arguments become ansible_failed_result.
+- name: IdM | require a clean installer exit
+  ansible.builtin.assert:
+    that: _ij_install.rc | default(-1) == 0
+    quiet: true
+    fail_msg: "{{ _ij_issue }}"
+
+- name: IdM | require all four checks
+  ansible.builtin.set_fact:
+    _ij_issue: 'SA-IDMJ-14: Check host keytab, SSSD, the IdM test login and default.conf. See IDM_JOIN.md#sa-idmj-14'
+
+- name: IdM | prove the enrollment
+  ansible.builtin.include_tasks: probe.yml
+  vars:
+    _ij_mode: proof
+
+- name: IdM | verify the same host joined the requested realm
+  ansible.builtin.assert:
+    that: _ij_state.healthy | default(false) and _ij_state.name == _ij_host
+    quiet: true
+    fail_msg: "{{ _ij_state.error or _ij_issue }}"
+
+- name: IdM | add the requested groups
+  ansible.builtin.include_tasks: group.yml
+  loop: "{{ _ij_groups | reject('in', _ij_existing) | list }}"
+  loop_control:
+    loop_var: _ij_group
+
+- name: IdM | clear an unfinished installation only after a clean run
+  ansible.builtin.file:
+    path: /var/lib/site-automation-idm-join.pending
+    state: absent
+
+- name: IdM | count this join for inventory sync
+  ansible.builtin.set_fact:
+    _ij_verified: true
+
+- name: IdM | verified
+  ansible.builtin.debug:
+    msg: "{{ _ij_host }} joined {{ idm_join_realm }}. Host keytab, SSSD, id {{ idm_join_test_user }} and IPA configuration OK. Groups added {{ _ij_added }}. It appears in AAP at the next sync of the IdM inventory."

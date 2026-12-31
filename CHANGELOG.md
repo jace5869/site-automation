@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Linux - join IdM** checks the selected RHEL hosts, creates missing IdM entries and joins each client
+  with a one-time password. It verifies the join and leaves healthy clients alone.
+
+**To set up** create a separate join account and credential, then run **AAP - set up job templates**.
+See [Linux - join IdM](docs/IDM_JOIN.md).
+
 ## 1.208.1 — 2026-12-31
 
 - **Ask ACT on VI & NetApp** now explains terms and answers questions such as “How do I turn on HA?”
