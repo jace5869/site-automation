@@ -522,9 +522,15 @@ class PortalResizeHttpTests(unittest.TestCase):
         self.assertTrue(rz["gated"])
         self.assertEqual(rz["reason"], sp.RESIZE_OFF_REASON)
         self.assertNotIn("url", rz)
-        # Viewer without Run access still gets no gate info (template check first)
+        # A viewer without the Run right sees the same disabled button: people should know the feature exists
         st, txt = self._req("GET", "/api/ops/rightsize", VIEWER_CN)
-        self.assertFalse(json.loads(txt)["resize"].get("gated", False))
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(txt)["resize"], {"enabled": False, "gated": True, "reason": sp.RESIZE_OFF_REASON})
+        # The card on the Actions page says so too, without the way in
+        st, page = self._req("GET", "/actions/vm_resize", RUNNER_CN)
+        self.assertEqual(st, 200)
+        self.assertIn("<b>Not enabled</b>", page)
+        self.assertNotIn("ops#rightsize", page)
         # Enabled on: the same POST is not refused as RESIZE-OFF and the rightsize doc is live again
         self._build_server(env_extra={"PORTAL_VM_RESIZE_ENABLED": "1"})
         st, txt = self._req("GET", "/api/ops/rightsize", RUNNER_CN)

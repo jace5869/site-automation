@@ -7276,6 +7276,8 @@ def action_page(cfg, portal, cn, name, query, embed=False):
             block = '<p class="note warn">%s</p>' % esc(msg)
         elif not cfg.page_allowed(cn, "ops"):
             block = '<p class="note warn">%s</p>' % esc(portal_access.denied_message(cfg, "ops"))
+        elif not (getattr(cfg, "vm_resize_policy", None) or {}).get("enabled"):
+            block = '<p class="note warn"><b>Not enabled</b> \u00b7 %s</p>' % esc(RESIZE_OFF_REASON)
         else:
             block = (
                 '<p class="lede">Start this from VI &amp; NetApp \u203a Right-sizing.</p>'
@@ -11812,8 +11814,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 doc["resize"] = {"enabled": False}
                 if ops_resize is not None and doc.get("state") == "ok" and rs_reader.connect is not None and "vm_resize" in portal.actions:
                     rz_act = portal.actions["vm_resize"]
-                    if template_allowed(cfg, cn, rz_act) and not (cfg.vm_resize_policy or {}).get("enabled"):
-                        # 1.208.0: off - the button stays, disabled, and says why
+                    if not (cfg.vm_resize_policy or {}).get("enabled"):
+                        # 1.208.0: off - everyone who may open the tab sees the button, disabled, and why
                         doc["resize"] = {"enabled": False, "gated": True, "reason": RESIZE_OFF_REASON}
                     elif template_allowed(cfg, cn, rz_act):
                         try:
