@@ -129,7 +129,7 @@ Each review request has up to 600 seconds. Set `demands_act_max_tokens` to an in
 | ACT-R08 | Inputs changed before ACT could read them | Reload the demand and retry. |
 | ACT-R09 | The demand state blocks review | Check the state in ServiceNow. |
 | ACT-R10 | The portal could not read the evidence | Check the TAP and attachments and retry. |
-| ACT-R11 | The portal could not save or reload the review | Check the report database and reopen the demand. |
+| ACT-R11 | The portal could not save or reload the review | Check the report database and reopen the demand. A portal admin sees the real database error under the message, until the next review starts or the portal restarts. |
 | ACT-R12 | The review worker could not start | Check portal resources and retry. |
 | SA-ASK-01 | Missing model key | Attach the ACT model key credential to **Site portal - deploy** and run it. |
 | SA-ASK-02 | ACT reported a model error | Check the provider, key and connection. |

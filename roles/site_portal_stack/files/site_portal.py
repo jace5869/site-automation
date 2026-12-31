@@ -11413,7 +11413,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     run = portal.reviews.attach(live[1])
                     if not run:
                         return self._send(404, {"error": "Review ended. Reload the demand."})
-                    return run.stream(self._event_stream())
+                    return run.stream(self._event_stream(), portal.reviews.admin_error if cfg.admin_allowed(cn) else None)
                 if path == "/api/demands":
                     try:
                         qs = urllib.parse.parse_qs(u.query, keep_blank_values=True)
@@ -11505,6 +11505,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
                             if cfg.act_enabled:
                                 portal.reviews.detail(doc)
+                                if cfg.admin_allowed(cn) and isinstance(doc.get("demand"), dict):
+                                    doc["act_admin_error"] = portal.reviews.admin_error(doc["demand"]["number"])
                                 doc["act_fields"] = getattr(cfg, "demands_act_fields", [])
                             doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
                             doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
@@ -13452,9 +13454,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             code, run = portal.reviews.start(num.upper(), cn)
                         except Exception as exc:
                             return self._demands_error(exc, fallback="Could not start the review.", non_db_status=503, where="POST act-review")
+                        admin = cfg.admin_allowed(cn)     # the real database error behind ACT-R11: portal admins only
                         if code != 200:
+                            if admin and str(run.get("error", "")).startswith("ACT-R11"):
+                                run = dict(run, admin_error=portal.reviews.admin_error(num.upper()))
                             return self._send(code, run)
-                        return run.stream(self._event_stream())
+                        return run.stream(self._event_stream(), portal.reviews.admin_error if admin else None)
                     if action == "act-decide":
                         num = num.upper()
                         code, out = demands.decide_review(num, body, cn)

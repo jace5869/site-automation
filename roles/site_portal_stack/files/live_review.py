@@ -6,6 +6,7 @@ import re
 import sqlite3
 import threading
 import time
+import traceback
 import uuid
 
 import ask_act as ask
@@ -97,6 +98,22 @@ def _failure(error, exc, length=0, limited=False):
                 limit_passed=limited)
 
 
+def admin_text(exc):
+    """The error behind ACT-R11 for a portal admin: its class, the database's number and text, and our line of code."""
+    args = getattr(exc, "args", ())
+    if len(args) > 1 and isinstance(args[0], int):
+        text = "%s %d: %s" % (type(exc).__name__, args[0], args[1])
+    else:
+        text = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        text = ask.scrub(" ".join(text.split())[:600])
+    except Exception:
+        text = type(exc).__name__
+    where = next(("%s:%d" % (f.filename.rpartition("/")[2], f.lineno) for f in reversed(traceback.extract_tb(exc.__traceback__))
+                  if f.filename.endswith(("/demands_store.py", "/live_review.py"))), "")
+    return text[:400] + (" (%s)" % where if where else "")
+
+
 def evidence(data, cfg, emit, coverage):
     masker = ask.Masker()
     lines = []
@@ -177,7 +194,8 @@ class Run:
                 self.events.append((event, data))
                 self.condition.notify_all()
 
-    def stream(self, emit):
+    def stream(self, emit, admin_error=None):
+        """admin_error: only given for a portal admin's own connection - adds the error behind ACT-R11 to it."""
         index = 0
         while True:
             with self.condition:
@@ -188,6 +206,8 @@ class Run:
                 batch = self.events[index:]
                 index += len(batch)
             for event, data in batch:
+                if event == "error" and admin_error and data.get("code") == "ACT-R11":
+                    data = dict(data, admin_error=admin_error(self.number))
                 emit(event, data)
             if not batch:
                 emit("heartbeat", {})
@@ -199,6 +219,19 @@ class Reviews:
         self.log = log
         self.lock = threading.Lock()
         self.runs = {}
+        self.db_errors = {}      # number -> the error behind its last ACT-R11; in memory, handed to portal admins only
+
+    def _keep_error(self, num, step, exc):
+        with self.lock:
+            self.db_errors.pop(num, None)
+            self.db_errors[num] = dict(at=ds.utc_now(), step=step, text=admin_text(exc))
+            while len(self.db_errors) > 200:
+                del self.db_errors[next(iter(self.db_errors))]
+
+    def admin_error(self, num):
+        """For a portal admin only (the caller checks): {at, step, text}, or None."""
+        with self.lock:
+            return self.db_errors.get(num)
 
     def detail(self, doc):
         if not isinstance(doc.get("demand"), dict):      # no demand row (a page-access probe, a stub): nothing to add
@@ -252,6 +285,7 @@ class Reviews:
             try:
                 data = self.store.act_input(num, live=True)
             except DB_ERRORS as exc:
+                self._keep_error(num, "reading the demand", exc)
                 return self._start_error(num, STORE_ERROR, exc)
             except Exception as exc:
                 if isinstance(exc, ValueError) and str(exc) == "Unknown demand":
@@ -271,6 +305,7 @@ class Reviews:
                     return 409, {"error": "Review already running."}
                 run.rid = self.store.start_review(num, 0, data["input_hash"], src, user)
                 self.runs[num] = run
+                self.db_errors.pop(num, None)
             try:
                 run.worker = threading.Thread(target=self._work, args=(run, data["input_hash"]), daemon=True)
                 run.worker.start()
@@ -287,6 +322,7 @@ class Reviews:
                 return 409, dict(code="ACT-R09", error=str(exc))
             return (404 if str(exc) == "Unknown demand" else 409), {"error": str(exc)}
         except Exception as exc:
+            self._keep_error(num, "starting the review", exc)
             return self._start_error(num, STORE_ERROR, exc)
         finally:
             if not started:
@@ -351,8 +387,9 @@ class Reviews:
                 coverage["parts"] = len(parts)
                 try:
                     self.store.review_parts(run.number, run.rid, len(parts))
-                except Exception:
+                except Exception as exc:
                     error = STORE_ERROR
+                    self._keep_error(run.number, "saving the number of parts", exc)
                     raise
                 answers = {}
                 for part in parts:
@@ -415,6 +452,7 @@ class Reviews:
                         run.emit("result", dict(review=review, act_outdated=outdated))
                 except Exception as exc:
                     error = STORE_ERROR
+                    self._keep_error(run.number, "saving the review", exc)
                     facts = _failure(error, exc, length, "ACT_MAX_TOKENS" in opts.env and calls > 0)
                     self._log_failure(run.number, facts)
                     coverage.update(facts)

@@ -1116,6 +1116,54 @@ assert.equal(reviewSources(doc), "TAP");
                 self.assertEqual(portal.reviews.start(NUM, WRITER), (503, {"error": error}))
         self.assertEqual(portal.reviews.start("DMNDN0000002", WRITER), (404, {"error": "Unknown demand"}))
 
+    def test_real_database_error_for_admins_only(self):
+        secret = "Lock wait timeout exceeded; try restarting transaction"
+        steps = [("act_input", "reading the demand"), ("start_review", "starting the review"), ("finish_review", "saving the review")]
+        for method, step in steps:
+            with self.subTest(method=method):
+                cfg, portal, request = self.portal_requests()
+                cfg.ask_act.has_key = True
+                boom = sqlite3.OperationalError(1205, secret)
+                with patch.object(self.store, method, side_effect=boom), patch.object(portal.log, "add") as add, \
+                        patch.object(sp.ask_act, "review_call", return_value=(ANSWER, "fake")):
+                    _, body = request(WRITER, "/act-review", {})
+                    self.assertIn(b"ACT-R11", body)
+                    self.assertNotIn(b"Lock wait", body)
+                    self.assertNotIn(b"admin_error", body)
+                    self.assertNotIn(b"Lock wait", request(WRITER)[1])
+                    self.assertNotIn(b"act_admin_error", request(WRITER)[1])
+                    cfg.admins = {WRITER}
+                    if method != "finish_review":     # a review whose end was not saved still counts as running
+                        self.assertIn(b"OperationalError 1205: " + secret.encode(), request(WRITER, "/act-review", {})[1])
+                    self.assertNotIn("Lock wait", str(add.call_args_list))
+                # Still there after the admin opens the demand again, and never for someone who only reads
+                note = json.loads(request(WRITER)[1])["act_admin_error"]
+                self.assertEqual(note["step"], step)
+                self.assertIn(secret, note["text"])
+                self.assertNotIn(b"Lock wait", request("Jo Chen")[1])
+                # The next review that starts clears it
+                with patch.object(sp.ask_act, "review_call", return_value=(ANSWER, "fake")):
+                    code, run = portal.reviews.start(NUM, WRITER)
+                    if code == 200:
+                        run.worker.join(5)
+                        self.assertIsNone(json.loads(request(WRITER)[1])["act_admin_error"])
+
+    def test_real_database_error_on_a_shared_live_view(self):
+        run = sp.live_review.Run(NUM, WRITER, "manual")
+        run.emit("error", dict(error=sp.live_review.STORE_ERROR, code="ACT-R11"))
+        seen = {}
+        for who, lookup in (("reader", None), ("admin", lambda num: dict(text="db " + num))):
+            run.stream(lambda event, data: seen.setdefault(who, []).append(data), lookup)
+        self.assertNotIn("admin_error", seen["reader"][-1])
+        self.assertEqual(seen["admin"][-1]["admin_error"], {"text": "db " + NUM})
+        self.assertNotIn("admin_error", run.events[-1][1])
+
+    def test_admin_text(self):
+        text = sp.live_review.admin_text
+        self.assertEqual(text(sqlite3.OperationalError("no such table: demands")), "OperationalError: no such table: demands")
+        self.assertLessEqual(len(text(sqlite3.OperationalError(1406, "x" * 5000))), 460)
+        self.assertNotIn("swordfish", text(ValueError("password=swordfish")))
+
     def test_review_start_missing_key(self):
         cfg, portal, _ = self.portal_requests()
         cfg.ask_act.has_key = False

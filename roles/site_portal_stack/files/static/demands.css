@@ -2569,6 +2569,8 @@ dialog.dlg.dm-wide {
 .ar-pill.ar-Outdated, .ar-medium .ar-pill, .ar-warning, .ar-skip .ar-pill { color: var(--warning); background: var(--warning-bg); }
 .ar-low .ar-pill { color: var(--info); background: var(--info-bg); }
 .ar-warning, .ar-error { margin-top: 6px; padding: 6px 9px; font-weight: 600; border-radius: 6px; }
+.ar-cause { margin-top: 6px; padding: 6px 9px; font-size: 13px; color: var(--ink); background: var(--card-solid); border: 1px solid var(--edge); border-radius: 6px; }
+.ar-cause code { display: block; margin-top: 4px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ar-sources {
   margin-top: 12px;
   border-top: 1px solid var(--edge);
