@@ -311,11 +311,11 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 ### Request a resize
 
-1. Tick up to 10 VMs and click **Request resize ›**. **Not enabled** means switched off.
+1. Tick up to 10 VMs and click **Request resize ›**. **Not enabled**: switched off.
 2. Adjust CPU or memory using pick lists; leave off extras. **Needs a shutdown** means that VM goes down and starts again.
 3. Enter a reason, click **Check and request approval**.
 4. Approval expires after 24 hours; changes run immediately after approval.
-5. On finished changed VMs, click **Put the old size back ›**.
+5. On changed VMs, click **Put the old size back ›**.
 
 ## 9. Pins
 
