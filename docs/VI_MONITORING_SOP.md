@@ -311,6 +311,8 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 ### Request a resize
 
+If the button is grey with **Not enabled**, resize is switched off on this portal. The advice still works.
+
 1. Tick up to 10 VMs and click **Request resize ›**.
 2. Adjust CPU or memory using pick lists; leave off extras. **Needs a shutdown** means that VM goes down and starts again.
 3. Enter a plain reason and click **Check and request approval**.

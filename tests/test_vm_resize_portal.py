@@ -531,6 +531,26 @@ class PortalResizeHttpTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("<b>Not enabled</b>", page)
         self.assertNotIn("ops#rightsize", page)
+        # The button also shows before the resize job is set up in AAP
+        keep = self.portal.actions.pop("vm_resize")
+        st, txt = self._req("GET", "/api/ops/rightsize", VIEWER_CN)
+        self.assertTrue(json.loads(txt)["resize"]["gated"])
+        self.portal.actions["vm_resize"] = keep
+        # Switched off while a request waits: it cannot be approved, only denied; other workflows are not touched
+        self.assertFalse(self.portal._may_restore_resize(RUNNER_CN))
+        posts = []
+        with patch.object(sp, "template_allowed", return_value=True), \
+                patch.object(self.portal.aap, "call", side_effect=lambda m, path, body=None, **kw: (posts.append(path), (204, {}))[1]):
+            for action, workflow, decision, want in (
+                    ("vm_resize", "renamed", "approve", 403), ("", "VM - resize (approved)", "approve", 403),
+                    ("vm_resize", "VM - resize (approved)", "deny", 200), ("vm_deploy", "VM - deploy (approved)", "approve", 200)):
+                n = len(posts)
+                code, out = self.portal._post_decision(RUNNER_CN, "192.0.2.1", 5, decision, {
+                    "action": action, "workflow": workflow, "workflow_job": 700, "requested_by": "x", "template_key": "wf:55"})
+                self.assertEqual(code, want, (action, workflow, decision, out))
+                self.assertEqual(len(posts) - n, 0 if want == 403 else 1)
+                if want == 403:
+                    self.assertEqual(out["code"], "RESIZE-OFF")
         # Enabled on: the same POST is not refused as RESIZE-OFF and the rightsize doc is live again
         self._build_server(env_extra={"PORTAL_VM_RESIZE_ENABLED": "1"})
         st, txt = self._req("GET", "/api/ops/rightsize", RUNNER_CN)
