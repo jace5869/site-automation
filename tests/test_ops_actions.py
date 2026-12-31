@@ -911,15 +911,9 @@ class NodePropertyTests(NodeNoteOpener):
         old_raw = "old\x00text\r\n" + "x" * 520
         self.prop_rows[1]["Reason"] = old_raw
         row = self.run_prop()[0]
-        expected_old = sw.clean_reason(old_raw)[:500].rstrip()
         self.assertEqual(self.prop_posts[0][1][self.PROP], self.EXPECTED_TEXT)
         self.assertEqual(row["why"], OFF["managed"][3]
-                         + ' ; reason written to property UnmanageReason ; replaced earlier text: "%s"' % expected_old)
-        self.setUp()
-        self.prop_rows[1]["Reason"] = "ILO password=Example-1234 for repair"
-        why = self.run_prop()[0]["why"]
-        self.assertIn("replaced earlier text", why)
-        self.assertNotIn("Example-1234", why)
+                         + " ; reason written to property UnmanageReason ; replaced earlier text")
         self.setUp()
         self.prop_rows[1]["Reason"] = "earlier note"
         self.prop_statuses[1] = 400
@@ -938,6 +932,23 @@ class NodePropertyTests(NodeNoteOpener):
         row = self.run_prop(action="remanage")[0]
         self.assertIn("left as it is - the node is unmanaged again", row["why"])
         self.assertEqual(self.prop_posts, [])
+
+    def test_the_second_look_reads_the_time_as_the_first_one_did(self):
+        import zoneinfo
+        tz = zoneinfo.ZoneInfo("Europe/Berlin")
+        theirs = "Unmanaged until 2026-01-01T12:00:00Z by AAP job 77: theirs"
+        for first, second, posts in (("2026-01-01T11:00:00", "2026-01-01T12:00:00", 0),      # UTC server: now 12:00 UTC
+                                     ("2026-01-01T12:00:00", "2026-01-01T11:00:00", 0),      # local server: now 11:00 local
+                                     ("2026-01-01T11:00:00", "2026-01-01T11:00:00", 1),
+                                     ("2026-01-01T12:00:00", "2026-01-01T12:00:00", 1)):
+            with self.subTest(first=first, second=second):
+                self.setUp()
+                self.after_write = dict(UnManageUntil=first)
+                self.prop_rows[1].update(Reason=theirs, UnManaged=True, UnManageUntil=second)
+                row = self.run_prop(tz=tz)[0]
+                self.assertEqual(len(self.prop_posts), posts)
+                self.assertIn("; replaced earlier text" if posts else "did not confirm this window", row["why"])
+                self.assertNotIn("theirs", row["why"])
 
     def test_remanage_clears_ours_only(self):
         for i in range(1, 6):

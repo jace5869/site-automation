@@ -84,8 +84,8 @@ To set it up:
 
 After all hosts finish, unmanage reads the node's `NodeID`, `Uri` and property once, then writes the
 same `Unmanaged until ...: <reason>` text (capped at 500 characters) to confirmed windows only. Any
-previous text in the property is overwritten because the node was managed; the old text (cleaned and
-capped at 500 characters) is recorded in the row as `; replaced earlier text: "..."`. The job reads the
+previous text in the property is overwritten because the node was managed; the row then says
+`; replaced earlier text`, never the text itself (it may hold a login). The job reads the
 property back once: a match, or a shorter text of at least the `Unmanaged until ...: ` prefix, counts as
 `written`; anything else counts as `unknown`.
 

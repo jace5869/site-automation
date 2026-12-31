@@ -7,10 +7,8 @@ import time
 
 try:
     from ansible.module_utils import site_win_restart_swis as rs
-    from ansible.module_utils.site_redact import redact
 except ImportError:
     import site_win_restart_swis as rs
-    from site_redact import redact
 
 
 DURATIONS = ("30m", "1h", "2h", "4h", "8h", "12h", "24h", "72h", "until_remanage")
@@ -337,7 +335,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
             how = rs.same({"from": args[1], "until": back["until"]}, {"from": args[1], "until": until}, tz)
             if how:
                 if windows is not None and _window_proven(raw, nid, until, how, tz):
-                    windows[host] = (nid, until)
+                    windows[host] = (nid, until, how)
                 return dict(row, result="done", why=why)
             if back["unmanaged"]:
                 return dict(row, result="done", why="%s (SolarWinds shows the end %s)" % (why, back["until"] or "?"))
@@ -405,7 +403,7 @@ def _notes(client, rows, windows, reason, job_id, deadline, clock):
         elif stopped:
             outcome = "skipped"
         else:
-            nid, until = window
+            nid, until, _how = window
             now = clock()
             remaining = (deadline - now).total_seconds()
             if remaining < 3:
@@ -530,7 +528,7 @@ def _our_reason_text(text):
     return bool(match and rs.parse(match.group(1)))
 
 
-def _write_property_for_node(client, prop_name, nid, until, job, reason, deadline, clock, tz):
+def _write_property_for_node(client, prop_name, nid, until, how, job, reason, deadline, clock, tz):
     def time_left():
         remaining = (deadline - clock()).total_seconds()
         if remaining < 3:
@@ -542,40 +540,41 @@ def _write_property_for_node(client, prop_name, nid, until, job, reason, deadlin
     try:
         client.retries = 0
         if not time_left():
-            return "skipped", "", True
+            return "skipped", False, True
         try:
             prop_row = _valid_prop_row(client.query(PROP_QUERY % prop_name, {"id": int(nid)}), nid)
         except Exception:
-            return "not_written", "", False
+            return "not_written", False, False
         if prop_row is None:
-            return "not_written", "", False
-        # Another job may have set its own window since: its reason is not ours to replace
-        if not any(_window_proven(prop_row, nid, until, how, tz) for how in ("utc", "local")):
-            return "not_confirmed", "", False
+            return "not_written", False, False
+        # Another job may have set its own window since: its reason is not ours to replace. Read the time the way
+        # the first answer proved it: 12:00 is another end in UTC than in local time
+        if not _window_proven(prop_row, nid, until, how, tz):
+            return "not_confirmed", False, False
         old_raw = prop_row["Reason"]
-        old_text = clean_reason(redact(old_raw))[:500].rstrip() if isinstance(old_raw, str) else ""
+        replaced = isinstance(old_raw, str) and bool(old_raw.strip())
         prefix = NOTE_PREFIX % (until, job)
         text = (prefix + reason)[:500].rstrip()
         if not time_left():
-            return "skipped", "", True
+            return "skipped", False, True
         try:
             client.update_property(prop_row["Uri"], prop_name, text)
         except rs.sw.SwisError as exc:
-            return ("not_written" if exc.kind == "prop_refused" else "unknown"), "", False
+            return ("not_written" if exc.kind == "prop_refused" else "unknown"), False, False
         except Exception:
-            return "unknown", "", False
+            return "unknown", False, False
         if not time_left():
-            return "unknown", "", True
+            return "unknown", False, True
         try:
             back_row = _valid_prop_row(client.query(PROP_QUERY % prop_name, {"id": int(nid)}), nid)
         except Exception:
-            return "unknown", "", False
+            return "unknown", False, False
         if back_row is None:
-            return "unknown", "", False
+            return "unknown", False, False
         back_val = back_row["Reason"]
         if isinstance(back_val, str) and len(back_val) > len(prefix) and text.startswith(back_val):
-            return "written", old_text, False
-        return "unknown", "", False
+            return "written", replaced, False
+        return "unknown", False, False
     finally:
         client.timeout, client.retries = timeout, retries
 
@@ -593,18 +592,18 @@ def _write_properties(client, rows, windows, prop_name, reason, job_id, deadline
         if row["result"] != "done":
             continue
         window = windows.pop(row["host"], None)
-        old_text = ""
+        replaced = False
         if window is None:
             outcome = "not_confirmed"
         elif stopped:
             outcome = "skipped"
         else:
-            nid, until = window
-            outcome, old_text, stopped = _write_property_for_node(
-                client, prop_name, nid, until, job, reason, deadline, clock, tz)
+            nid, until, how = window
+            outcome, replaced, stopped = _write_property_for_node(
+                client, prop_name, nid, until, how, job, reason, deadline, clock, tz)
         row["why"] += " ; " + _prop_message(prop_name, outcome)
-        if outcome == "written" and old_text:
-            row["why"] += ' ; replaced earlier text: "%s"' % old_text
+        if outcome == "written" and replaced:
+            row["why"] += " ; replaced earlier text"      # never the text itself: it may hold a login
         counts[outcome] = counts.get(outcome, 0) + 1
     return counts
 
