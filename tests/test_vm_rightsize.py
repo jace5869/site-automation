@@ -394,6 +394,13 @@ class Suggestions(unittest.TestCase):
         for s in (named, disk, mount):
             self.assertEqual((s["mem"]["change"], s["mem"]["suggested"], s["check_guest"]), ("", 64, True))
             self.assertIn("Check in the guest", s["why"][0])
+        for text, change in (("db1, app01", ""), ("*sql*", "up"), (None, "up"), ([None], "up"), (123, "up")):          # one text is names, not letters
+            self.assertEqual(size(v, app_mem_vms=text)["mem"]["change"], change, text)
+        saved = {"app01": {"T:": "TempDB"}}
+        now = dict(v, disks=[{"path": "D:\\", "capacity_gb": 50, "free_gb": 40}])
+        self.assertEqual(size(now, disk_labels=saved)["mem"]["change"], "up")          # the TempDB disk is gone
+        now["disks"][0]["path"] = "T:\\"
+        self.assertEqual(size(now, disk_labels=saved)["mem"]["change"], "")
         other = size(dict(v, disks=[{"path": "D:\\", "label": "nosqlite", "capacity_gb": 50, "free_gb": 40}]), app_mem_vms=["db*"])
         self.assertEqual(other["mem"]["change"], "up")
 

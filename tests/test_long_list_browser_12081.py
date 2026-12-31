@@ -52,6 +52,10 @@ class LongListTests(unittest.TestCase):
     def type(self, text, box=FIND):
         self.cdp.js("(function () { var q = %s; q.value = %s; q.dispatchEvent(new Event('input', {bubbles: true})); })()" % (box, json.dumps(text)))
 
+    def key(self, name, code):
+        for kind in ("rawKeyDown", "keyUp"):
+            self.cdp.call("Input.dispatchKeyEvent", type=kind, key=name, code=name, windowsVirtualKeyCode=code, nativeVirtualKeyCode=code)
+
     def rows(self):
         return self.cdp.js("Array.from(document.querySelectorAll('.pk-long .opt')).filter(r => r.offsetHeight).map(r => r.innerText.trim())")
 
@@ -112,6 +116,15 @@ class LongListTests(unittest.TestCase):
         self.type("vol020", box)
         self.assertEqual(self.cdp.js(sel + ".value"), VOLUMES[112])          # searching again keeps the pick, and shows it
         self.assertFalse(self.cdp.js("%s.selectedOptions[0].hidden" % sel))
+        self.open()
+        self.cdp.js("window.SUBMITS = 0; document.getElementById('run').addEventListener('submit', function () { window.SUBMITS++; })")
+        self.type("vol11", box)
+        self.cdp.js(sel + ".focus()")
+        for n in (109, 110, 111):          # arrow keys walk through the matches only
+            self.key("ArrowDown", 40)
+            self.assertEqual(self.cdp.js("[%s.value, %s.value, %s.size > 1]" % (sel, box, sel)), [VOLUMES[n], "vol11", True])
+        self.key("Enter", 13)
+        self.assertEqual(self.cdp.js("[%s.value, %s.value, %s.size, window.SUBMITS]" % (sel, box, sel)), [VOLUMES[111], "", 0, 0])
 
 
 if __name__ == "__main__":

@@ -75,7 +75,7 @@ class Guidance(unittest.TestCase):
 
     def test_orders_after_guidance(self):
         order = "Power off app-ha-01"
-        for sep in (". ", "; ", "! ", "? ", "\n", ", and ", " and then ", " then "):
+        for sep in (". ", "; ", "! ", "? ", "\n", ", and ", " and please ", " and then ", " then "):
             self.assertEqual(vm.guard_question("What is HA" + sep + order), vm.guard_question(order))
         self.assertEqual(vm.guard_question("How do I check HA; delete all VM snapshots"),
                          vm.guard_question("delete all VM snapshots"))

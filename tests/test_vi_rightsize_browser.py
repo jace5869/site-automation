@@ -237,7 +237,7 @@ class ViRightsizeBrowserTests(unittest.TestCase):
         cdp.go(url + "#rightsize")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('.rsb-lane').length === 6", timeout=15))
         opts = cdp.js("[...document.querySelector('[data-pane=rightsize] select[aria-label=History]').options].map(o => o.text)")
-        self.assertEqual(opts, ["All sources (4)", "vCenter collector (2)", "Collector + Aria (1)", "Aria only (1)",
+        self.assertEqual(opts, ["All sources (1)", "vCenter collector (1)", "Collector + Aria (0)", "Aria only (0)",
                                 "vCenter averages (0)", "No history (0)"])
         self.assertFalse(cdp.js("document.querySelector('.rsb-help').open"))
         cdp.js("document.querySelector('.rsb-help summary').click()")
@@ -257,6 +257,7 @@ class ViRightsizeBrowserTests(unittest.TestCase):
             for w in (1280, 800):
                 cdp.set_viewport(w, 900)
                 time.sleep(0.15)
+                cdp.wait_js(cut + ".length === 0", timeout=5)          # a loaded box needs longer to lay out the new width
                 self.assertEqual(cdp.js(cut), [], "%s %d" % (view, w))
                 self.assertEqual(check_no_overflow(cdp, w), [], "%s %d" % (view, w))
                 if shots:

@@ -336,7 +336,8 @@ class NodeNoteOpener(unittest.TestCase):
                         raise sw.rs.HTTPError(request.full_url, item, "private-prop-body", {}, None)
                     return NS(read=lambda size: json.dumps(item).encode())
                 row = self.prop_rows.get(nid)
-                rows = [dict(row)] if isinstance(row, dict) else ([] if row is None else list(row))
+                node = self.nodes.get(nid, {})
+                rows = [dict(dict(UnManaged=node.get("UnManaged"), UnManageUntil=node.get("UnManageUntil")), **row)] if isinstance(row, dict) else ([] if row is None else list(row))
                 return NS(read=lambda size: json.dumps({"results": rows}).encode())
             if "Orion.NodeNotes" in data["query"]:
                 if isinstance(self.note_reply, Exception):
@@ -843,7 +844,7 @@ class NodePropertyTests(NodeNoteOpener):
                 self.assertIn("not written (SA-SWNODE-12)", row["why"])
                 self.assertEqual(self.client.retries, 2)
         self.setUp()
-        self.prop_replies = [{"results": [self.prop_rows[1]]}, b"broken-readback"]
+        self.prop_replies = [{"results": [dict(self.prop_rows[1], UnManaged=True, UnManageUntil=WRITE[2][2])]}, b"broken-readback"]
         row = self.run_prop()[0]
         self.assertEqual(row["result"], "done")
         self.assertEqual(len(self.prop_posts), 1)
@@ -860,7 +861,7 @@ class NodePropertyTests(NodeNoteOpener):
                 self.assertEqual(row["result"], "done")
                 self.assertIn("not written (SA-SWNODE-12)", row["why"])
         self.setUp()
-        self.prop_replies = [{"results": [dict(self.prop_rows[1])]},
+        self.prop_replies = [{"results": [dict(self.prop_rows[1], UnManaged=True, UnManageUntil=WRITE[2][2])]},
                              {"results": [dict(self.prop_rows[1], NodeID=True)]}]
         row = self.run_prop()[0]
         self.assertEqual(len(self.prop_posts), 1)
@@ -895,7 +896,7 @@ class NodePropertyTests(NodeNoteOpener):
 
     def test_truncated_value_and_mismatched_readback(self):
         prefix = "Unmanaged until 2026-01-01T11:00:00Z by AAP job 42: "
-        for val, outcome in ((prefix, "written"), (prefix + "plan", "written"),
+        for val, outcome in ((prefix, "unknown"), (prefix + "plan", "written"),
                              (prefix[:-1], "unknown"), ("", "unknown"), (None, "unknown"),
                              (prefix + "other", "unknown")):
             with self.subTest(val=val):
@@ -915,10 +916,28 @@ class NodePropertyTests(NodeNoteOpener):
         self.assertEqual(row["why"], OFF["managed"][3]
                          + ' ; reason written to property UnmanageReason ; replaced earlier text: "%s"' % expected_old)
         self.setUp()
+        self.prop_rows[1]["Reason"] = "ILO password=Example-1234 for repair"
+        why = self.run_prop()[0]["why"]
+        self.assertIn("replaced earlier text", why)
+        self.assertNotIn("Example-1234", why)
+        self.setUp()
         self.prop_rows[1]["Reason"] = "earlier note"
         self.prop_statuses[1] = 400
         row = self.run_prop()[0]
         self.assertNotIn("replaced earlier text", row["why"])
+
+    def test_another_window_keeps_its_reason(self):
+        theirs = "Unmanaged until 2026-01-02T11:00:00Z by AAP job 77: theirs"
+        self.prop_rows[1].update(Reason=theirs, UnManaged=True, UnManageUntil="2026-01-02T11:00:00Z")
+        row = self.run_prop()[0]
+        self.assertIn("SolarWinds did not confirm this window", row["why"])
+        self.assertEqual(self.prop_posts, [])
+        self.setUp()
+        self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        self.prop_rows[1].update(Reason=theirs, UnManaged=True)
+        row = self.run_prop(action="remanage")[0]
+        self.assertIn("left as it is - the node is unmanaged again", row["why"])
+        self.assertEqual(self.prop_posts, [])
 
     def test_remanage_clears_ours_only(self):
         for i in range(1, 6):
@@ -939,7 +958,7 @@ class NodePropertyTests(NodeNoteOpener):
         self.assertIn("no reason of this job in property UnmanageReason", rows[3]["why"])
         self.assertIn("holds other text - left as it is", rows[4]["why"])
         self.assertEqual(self.summary["reason_notice"],
-                         "Reason property UnmanageReason: removed 2, kept 2, none 1, skipped 0, not removed 0, unknown 0")
+                         "Reason property UnmanageReason: removed 2, kept 2, again 0, none 1, skipped 0, not removed 0, unknown 0")
         # Read-back None counts as removed; non-empty or missing key counts as unknown.
         for back, expected in ((None, "cleared reason from property"),
                                ("still here", "clear state unknown")):
@@ -954,7 +973,7 @@ class NodePropertyTests(NodeNoteOpener):
         self.setUp()
         self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
         self.prop_rows[1]["Reason"] = self.EXPECTED_TEXT
-        self.prop_replies = [{"results": [dict(self.prop_rows[1])]},
+        self.prop_replies = [{"results": [dict(self.prop_rows[1], UnManaged=False)]},
                              {"results": [dict(NodeID=1, Uri=self.prop_rows[1]["Uri"])]}]
         row = self.run_prop(action="remanage")[0]
         self.assertIn("clear state unknown", row["why"])
@@ -998,7 +1017,7 @@ class NodePropertyTests(NodeNoteOpener):
         self.assertEqual(self.prop_queries, 0)
         self.assertEqual(self.prop_posts, [])
         self.assertEqual(self.summary["reason_notice"],
-                         "Reason property UnmanageReason: removed 0, kept 0, none 0, skipped 0, not removed 0, unknown 0")
+                         "Reason property UnmanageReason: removed 0, kept 0, again 0, none 0, skipped 0, not removed 0, unknown 0")
 
     def test_deadline_skips_and_marks_unknown_after_post(self):
         self.prop_post_delay = 2
@@ -1214,7 +1233,7 @@ class Survey(unittest.TestCase):
                                  solarwinds_manage_reason_property="UnmanageReason"))
         self.assertIn("SA-SWNODE-08", run.stdout, run.stdout)
         self.assertIn(
-            "Reason property UnmanageReason: removed 0, kept 0, none 0, skipped 0, not removed 0, unknown 0",
+            "Reason property UnmanageReason: removed 0, kept 0, again 0, none 0, skipped 0, not removed 0, unknown 0",
             run.stdout)
 
     def test_playbook_contract_without_credentials(self):

@@ -8,8 +8,15 @@
 - **Expand opens with your volume, LUN or datastore selected.** Before, a problem or an aggregate could open the
   empty form. Each LUN now has its own **Expand**, a volume with several LUNs asks which one,
   and **Expand not offered** says why instead of a missing button.
+- **Long lists in a job's form have a search box** (SolarWinds nodes, volumes and others with more than
+  10 names). Type part of a name or address. What you picked stays in sight, with a count.
+- **SolarWinds unmanage reason in your own node property.** Set `solarwinds_manage_reason_to: "property"` and
+  `solarwinds_manage_reason_property`. Re-manage clears it. Untested on a real SolarWinds: try one node first.
+- **Right-sizing and databases:** a guest that holds its memory on purpose (SQL Server with a fixed maximum)
+  is no longer called too big or too small. Check its memory in the guest.
+- **Right-sizing shows names in full**, counts VMs per **History** choice and explains **Which history should I use?**
 
-**To set up: run Site portal - deploy**.
+**To set up: run Site portal - deploy**, then the right-sizing report once. Only for the SolarWinds reason: the two settings above.
 
 ## 1.208.0 — 2026-12-31
 

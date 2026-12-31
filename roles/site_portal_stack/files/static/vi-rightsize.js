@@ -920,11 +920,14 @@
     ["collector", "vCenter collector", "Most reliable, best with 21 days or more. It also sees CPU ready, ballooning and swap."],
     ["both", "Collector + Aria", "Longer history. Cuts wait under Held by Aria until the Aria days leave the window."],
     ["aria", "Aria only", "VMs the collector has not read. Usually none."],
-    ["vcenter", "vCenter averages", "Rough: averages hide short peaks. Used when nothing is stored for the VM."],
+    ["vcenter", "vCenter averages", "Rough: averages hide short peaks. Used when too little is stored for the VM."],
     ["none", "No history", "Too new to judge."]
   ];
-  function sourceOptions() {
-    var vms = activeVms();
+  function sourceOptions(lanes) {
+    var was = ST.source;
+    ST.source = "all";                                  // every other filter counts, so a number is what a pick shows
+    var vms = lanes ? laneRows(ST.lane) : filteredVms();
+    ST.source = was;
     return SOURCES.map(function (s) {
       var n = s[0] === "all" ? vms.length : vms.filter(function (o) { return o.source === s[0]; }).length;
       return [s[0], s[1] + " (" + n + ")"];
@@ -961,7 +964,7 @@
         ["Limited", "Limited"], ["held", "Held by Aria"], ["About right", "About right"], ["Not enough history", "Not enough history"]
       ], function (v) { ST.verdict = v; ST.shown = 30; redraw(); }));
     }
-    kids.push(selectField("History", ST.source, sourceOptions(), function (v) { ST.source = v; ST.shown = 30; redraw(); }));
+    kids.push(selectField("History", ST.source, sourceOptions(!showVerdict), function (v) { ST.source = v; ST.shown = 30; redraw(); }));
     kids.push(selectField("Confidence", ST.conf, [["all", "Any"], ["High", "High"], ["Medium", "Medium"], ["Low", "Low"]],
       function (v) { ST.conf = v; ST.shown = 30; redraw(); }));
     if (showOrder) {

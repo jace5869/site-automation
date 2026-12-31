@@ -7,8 +7,10 @@ import time
 
 try:
     from ansible.module_utils import site_win_restart_swis as rs
+    from ansible.module_utils.site_redact import redact
 except ImportError:
     import site_win_restart_swis as rs
+    from site_redact import redact
 
 
 DURATIONS = ("30m", "1h", "2h", "4h", "8h", "12h", "24h", "72h", "until_remanage")
@@ -42,7 +44,8 @@ SWIS_HOST = r"(?![.]{1,2}[:/])[A-Za-z0-9_.-]+(?::[0-9]{1,5})?"
 NOTE_URI = re.compile(r"swis://" + SWIS_HOST + r"/Orion/Orion\.NodeNotes/NodeNoteID=[1-9][0-9]*\Z")
 NODE_URI = re.compile(r"swis://" + SWIS_HOST + r"/Orion/Orion\.Nodes/NodeID=([1-9][0-9]*)\Z")
 PROP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
-PROP_QUERY = "SELECT N.NodeID, N.Uri, N.CustomProperties.[%s] AS Reason FROM Orion.Nodes N WHERE N.NodeID = @id"
+PROP_QUERY = ("SELECT N.NodeID, N.Uri, N.UnManaged, N.UnManageUntil, N.CustomProperties.[%s] AS Reason "
+              "FROM Orion.Nodes N WHERE N.NodeID = @id")
 # The only end times a note may rest on: whole seconds, Z or no zone, never an offset
 PLAIN_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.0+)?Z?\Z")   # ASCII digits only
 NOTE_PREFIX = "Unmanaged until %s by AAP job%s: "
@@ -475,7 +478,7 @@ def _remove_notes(client, managed, deadline, clock):
 
 
 PROP_UNMANAGE_KEYS = ("written", "not_written", "unknown", "skipped", "not_confirmed")
-PROP_REMANAGE_KEYS = ("removed", "kept", "none", "skipped", "not_removed", "unknown")
+PROP_REMANAGE_KEYS = ("removed", "kept", "again", "none", "skipped", "not_removed", "unknown")
 
 
 def _prop_message(name, outcome):
@@ -492,6 +495,7 @@ def _prop_removal_message(name, outcome):
     return {
         "removed": "cleared reason from property %s" % name,
         "kept": "reason property %s holds other text - left as it is" % name,
+        "again": "reason property %s left as it is - the node is unmanaged again" % name,
         "none": "no reason of this job in property %s" % name,
         "skipped": "reason property %s clear skipped, no time left in this run" % name,
         "not_removed": "reason property %s could not be cleared (SA-SWNODE-12)" % name,
@@ -526,7 +530,7 @@ def _our_reason_text(text):
     return bool(match and rs.parse(match.group(1)))
 
 
-def _write_property_for_node(client, prop_name, nid, until, job, reason, deadline, clock):
+def _write_property_for_node(client, prop_name, nid, until, job, reason, deadline, clock, tz):
     def time_left():
         remaining = (deadline - clock()).total_seconds()
         if remaining < 3:
@@ -545,8 +549,11 @@ def _write_property_for_node(client, prop_name, nid, until, job, reason, deadlin
             return "not_written", "", False
         if prop_row is None:
             return "not_written", "", False
+        # Another job may have set its own window since: its reason is not ours to replace
+        if not any(_window_proven(prop_row, nid, until, how, tz) for how in ("utc", "local")):
+            return "not_confirmed", "", False
         old_raw = prop_row["Reason"]
-        old_text = clean_reason(old_raw)[:500].rstrip() if isinstance(old_raw, str) else ""
+        old_text = clean_reason(redact(old_raw))[:500].rstrip() if isinstance(old_raw, str) else ""
         prefix = NOTE_PREFIX % (until, job)
         text = (prefix + reason)[:500].rstrip()
         if not time_left():
@@ -566,14 +573,14 @@ def _write_property_for_node(client, prop_name, nid, until, job, reason, deadlin
         if back_row is None:
             return "unknown", "", False
         back_val = back_row["Reason"]
-        if isinstance(back_val, str) and len(back_val) >= len(prefix) and text.startswith(back_val):
+        if isinstance(back_val, str) and len(back_val) > len(prefix) and text.startswith(back_val):
             return "written", old_text, False
         return "unknown", "", False
     finally:
         client.timeout, client.retries = timeout, retries
 
 
-def _write_properties(client, rows, windows, prop_name, reason, job_id, deadline, clock):
+def _write_properties(client, rows, windows, prop_name, reason, job_id, deadline, clock, tz):
     counts = {}
     reason = clean_reason(reason)
     if not reason:
@@ -594,7 +601,7 @@ def _write_properties(client, rows, windows, prop_name, reason, job_id, deadline
         else:
             nid, until = window
             outcome, old_text, stopped = _write_property_for_node(
-                client, prop_name, nid, until, job, reason, deadline, clock)
+                client, prop_name, nid, until, job, reason, deadline, clock, tz)
         row["why"] += " ; " + _prop_message(prop_name, outcome)
         if outcome == "written" and old_text:
             row["why"] += ' ; replaced earlier text: "%s"' % old_text
@@ -626,6 +633,8 @@ def _clear_property_for_node(client, prop_name, nid, deadline, clock):
             return "none", False
         if not _our_reason_text(val):
             return "kept", False
+        if prop_row.get("UnManaged") is not False:
+            return "again", False
         if not time_left():
             return "skipped", True
         try:
@@ -688,7 +697,7 @@ def run(client, hosts, action, duration, check, forever_days=3650, budget=300, c
                 summary["reason_notice"] = note_summary(counts, action)
     elif reason_to == "property":
         if windows is not None:
-            counts = _write_properties(client, rows, windows, reason_property, reason, job_id, deadline, clock)
+            counts = _write_properties(client, rows, windows, reason_property, reason, job_id, deadline, clock, tz)
             if summary is not None:
                 summary["reason_notice"] = property_summary(reason_property, counts)
         elif remove:

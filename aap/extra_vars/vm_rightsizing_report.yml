@@ -117,11 +117,12 @@
 ## never suggest more than this % less memory at once
 # vm_rightsize_mem_max_cut_pct: 50
 
-## no memory cut when the guest holds (consumed) this % or more: "Check in the guest"
+## no memory cut when the guest holds (consumed) this % or more: "Check in the guest" (100: off)
 # vm_rightsize_mem_held_pct: 70
 
-## database or Java servers that keep the memory they are given: no memory suggestion (names, * and ?)
-# vm_rightsize_app_mem_vms: ["sql*", "*-db0?"]
+## VMs whose application keeps the memory it is given (SQL, Java): no memory suggestion (names; *
+## and ? allowed)
+# vm_rightsize_app_mem_vms: []
 
 ## a smaller memory size is suggested only when it is this % (and 2 GB) smaller or more
 # vm_rightsize_min_change_pct: 25

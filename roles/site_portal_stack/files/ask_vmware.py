@@ -679,7 +679,7 @@ def guard_question(question):
     if lead:
         split = r"[;!?\n]|\.(?![\w-])"
         if _WHATIS_RX.match(q):
-            split += r"|,\s*and\b|\b(?:and\s+)?then\b"
+            split += r"|,\s*and\b|\band\s+please\b|\b(?:and\s+)?then\b"
         parts = re.split(split, q[lead.end():], flags=re.I)
         for part in parts[1:]:
             part = part.strip()

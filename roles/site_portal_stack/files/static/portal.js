@@ -743,7 +743,7 @@ function longLists() {
   }
   for (const sel of document.querySelectorAll("#run .field > select:not([multiple])")) {
     const opts = Array.from(sel.options);
-    if (sel.dataset.on || opts.length <= LONG_LIST) continue;
+    if (sel.dataset.on || opts.filter((o) => o.value).length <= LONG_LIST) continue;
     sel.dataset.on = "1";
     const q = search(labelOf(sel.parentElement)), foot = el("p", "pk-foot muted-line");
     foot.setAttribute("role", "status");
@@ -763,7 +763,15 @@ function longLists() {
     };
     q.addEventListener("input", draw);
     q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });
-    sel.addEventListener("change", () => { q.value = ""; draw(); });
+    const close = () => { q.value = ""; draw(); };
+    let keys = false;          // arrow keys change the pick at every step: the matches stay open until Enter, Esc or leaving
+    sel.addEventListener("pointerdown", () => { keys = false; });
+    sel.addEventListener("keydown", (ev) => {
+      keys = ev.key !== "Enter" && ev.key !== "Escape";
+      if (!keys && q.value) { ev.preventDefault(); close(); }
+    });
+    sel.addEventListener("change", () => { if (keys) draw(); else close(); });
+    sel.addEventListener("blur", (ev) => { keys = false; if (sel.value && ev.relatedTarget !== q) close(); });
     draw();
   }
 }

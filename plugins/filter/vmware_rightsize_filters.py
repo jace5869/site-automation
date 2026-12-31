@@ -62,7 +62,9 @@ DATABASE_DISK = re.compile(r"tempdb|(?<![a-z])(?:ms)?sql(?![a-z])|sql[ _-]?(?:da
 def _keeps_memory(name, hostname, labels, patterns):
     """Why this VM's application keeps the memory it is given (a database, Java), or "". vCenter cannot size those."""
     names = {str(n or "").strip().lower() for n in (name, hostname, _short(hostname))} - {""}
-    if any(fnmatch.fnmatchcase(n, str(p).strip().lower()) for p in patterns or () for n in names):
+    if not isinstance(patterns, (list, tuple)):          # one text, names split by spaces or commas
+        patterns = str(patterns or "").replace(",", " ").split()
+    if any(fnmatch.fnmatchcase(n, str(p).strip().lower()) for p in patterns if p for n in names):
         return "Listed in vm_rightsize_app_mem_vms"
     if any(DATABASE_DISK.search(str(x)) for x in labels if x):
         return "It has a database disk"
@@ -248,7 +250,9 @@ def rightsize(vm, opts=None):
     if not known and short in labels and (hostname == short or short == name.lower()):
         if not any(other != short and _short(other) == short for other in labels):
             known = labels[short]
-    app_mem = _keeps_memory(name, hostname, list(known.values()) + [d.get(k) for d in vm.get("disks") or [] for k in ("path", "label")],
+    paths = [site_disks.path_key(d.get("path")) for d in vm.get("disks") or []]          # a saved label of a removed disk says nothing
+    app_mem = _keeps_memory(name, hostname, [v for k, v in known.items() if not paths or k in paths]
+                            + [d.get(k) for d in vm.get("disks") or [] for k in ("path", "label")],
                             o.get("app_mem_vms"))
     disks = []
     for d in vm.get("disks") or []:
