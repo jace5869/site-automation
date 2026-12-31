@@ -4,7 +4,6 @@
     _ij_summary: >-
       {{ ansible_failed_result.msg if ansible_failed_result.msg | default('') is match('^SA-IDMJ-') else _ij_issue }}
     _ij_answer: "{{ _ij_api }}"
-    _ij_cleanup: []
     _ij_rc: "{{ _ij_install.rc | default(-1) }}"
     _ij_partial: >-
       {{ _ij_install.rc | default(-1) == 1 and ((_ij_install.stdout | default('') ~ _ij_install.stderr | default(''))
@@ -39,6 +38,7 @@
   no_log: true
   when:
     - not ansible_check_mode
+    - _ij_api != 'API not called' or _ij_rc | int >= 0
     - idm_join_server_inventory_name | length > 0
     - idm_join_server_inventory_name in groups['all']
     - idm_join_server_inventory_name not in groups.get('site_excluded', [])
@@ -62,6 +62,11 @@
     _otp: "{{ _ij_install.cmd | default([]) | last | default('NO_HOST_PASSWORD', true) | regex_replace('^--password=', '') }}"
   no_log: true
 
+- name: IdM | require fresh proof before preserving a failed installation
+  ansible.builtin.set_fact:
+    _ij_state: {}
+  when: _ij_rc | int > 0
+
 - name: IdM | verify membership even after a nonzero installer exit
   ansible.builtin.include_tasks:
     file: probe.yml
@@ -73,11 +78,16 @@
 
 - name: IdM | distinguish an unfinished step from a failed join
   ansible.builtin.set_fact:
-    _ij_late: "{{ _ij_rc | int > 0 and _ij_state.healthy | default(false) and _ij_state.name == _ij_host }}"
+    _ij_late: >-
+      {{ _ij_rc | int > 0 and _ij_state.name | default('') == _ij_host
+         and (_ij_state.healthy | default(false) or
+              (_ij_state.keytab | default(false) and _ij_state.sssd | default(false)
+               and _ij_state.error | default('') is match('^SA-IDMJ-15:'))) }}
     _ij_identity: "{{ _ij_state.error | default('') is match('^SA-IDMJ-15:') }}"
 
 - name: IdM | name the unfinished step and preserve the working client
   ansible.builtin.set_fact:
+    _ij_issued: false
     _ij_summary: "SA-IDMJ-17: Joined, but the installer stopped at a later step: {{ _ij_cause }} See IDM_JOIN.md#sa-idmj-17"
   when: _ij_late
 
@@ -100,14 +110,6 @@
     _ij_key: "{{ _ij_group }}"
     _ij_options:
       host: ["{{ _ij_host }}"]
-
-- name: IdM | invalidate only a password issued by this run
-  ansible.builtin.include_tasks: undo_api.yml
-  vars:
-    _ij_method: host_mod
-    _ij_options: {setattr: ['userpassword=']}
-    _ij_allowed: [4202]
-  when: _ij_issued and _ij_rc | int != 0 and not _ij_late
 
 - name: IdM | clear all credentialed replies before diagnostics and ACT
   ansible.builtin.include_tasks: discard.yml

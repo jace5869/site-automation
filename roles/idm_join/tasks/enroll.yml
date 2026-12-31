@@ -141,6 +141,7 @@
   ansible.builtin.dnf:
     name: ipa-client
     state: present
+  register: _ij_packages
 
 - name: IdM | reserve a temporary file for the public CA
   ansible.builtin.tempfile:
@@ -152,6 +153,7 @@
     content: "{{ _ij_bundle.content }}"
     dest: "{{ _ij_temp.path }}"
     mode: '0600'
+  register: _ij_copy
 
 - name: IdM | remove the broken same-realm configuration only on explicit request
   ansible.builtin.command: ipa-client-install --uninstall --unattended
@@ -188,7 +190,7 @@
     _ij_issued: true
     _ij_args: >-
       {{ ['ipa-client-install', '--unattended', '--hostname=' ~ _ij_host, '--server=' ~ _ij_server,
-          '--domain=' ~ idm_join_domain, '--realm=' ~ idm_join_realm, '--ca-cert-file=' ~ _ij_temp.path]
+          '--domain=' ~ idm_join_domain | lower, '--realm=' ~ idm_join_realm, '--ca-cert-file=' ~ _ij_temp.path]
           + (['--mkhomedir'] if idm_join_mkhomedir | bool else [])
           + (['--no-ntp'] if idm_join_no_ntp | bool else [])
           + (['--enable-dns-updates'] if idm_join_dns_update | bool else ['--no-dns-sshfp']) }}
@@ -210,6 +212,7 @@
 
 - name: IdM | require all four checks
   ansible.builtin.set_fact:
+    _ij_issued: false  # A clean installer exit consumed the password.
     _ij_issue: 'SA-IDMJ-14: Check host keytab, SSSD, the IdM test login and default.conf. See IDM_JOIN.md#sa-idmj-14'
 
 - name: IdM | prove the enrollment
@@ -233,6 +236,7 @@
   ansible.builtin.file:
     path: /var/lib/site-automation-idm-join.pending
     state: absent
+  register: _ij_clear
 
 - name: IdM | count this join for inventory sync
   ansible.builtin.set_fact:

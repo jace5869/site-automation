@@ -5,6 +5,7 @@
       - "{{ ansible_playbook_python }}"
       - "{{ role_path }}/files/sync.py"
       - "{{ awx_inventory_id | default(tower_inventory_id | default('')) }}"
+      - "{{ report_history_aap_ca_path | default('') }}"
   delegate_to: localhost
   become: false
   vars:

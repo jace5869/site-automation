@@ -30,7 +30,7 @@ def read(path):
 
 def fqdn(name):
     return (len(name) <= 253 and '.' in name and name.split('.')[0] != 'localhost'
-            and not name.replace('.', '').isdigit()
+            and not name.rsplit('.', 1)[-1].isdigit()
             and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
                     for label in name.split('.')))
 
@@ -41,14 +41,17 @@ def error(state, code, message):
 
 
 def state_of(realm, user):
-    name = socket.gethostname()
+    name = socket.gethostname().lower()
     conf = read('/etc/ipa/default.conf')
-    domains = re.findall(r'(?im)^\s*domain\s*=\s*([^\s#;]+)', conf)
+    domains = {d.lower() for d in re.findall(r'(?im)^\s*domain\s*=\s*([^\s#;]+)', conf)}
     realms = re.findall(r'(?im)^\s*realm\s*=\s*([^\s#;]+)', conf)
+    configured_realm = realm in realms
     # A configured DNS domain can differ from its Kerberos realm. Only map the
     # DNS name if the client configuration independently confirms the realm.
     def from_domain(value):
-        return realm if realms and realms[0] == realm and value.lower() in domains else value
+        if value.lower() == realm.lower() or (configured_realm and value.lower() in domains):
+            return realm
+        return value
 
     names = re.findall(r'(?im)^\s*host\s*=\s*([^\s#;]+)', conf)
     # realmd can be absent, and a damaged IPA client may have only a keytab or SSSD left.
@@ -77,7 +80,7 @@ def state_of(realm, user):
     state = dict(name=name, configured=bool(conf), realms=sorted(set(realms)), error='')
     if not fqdn(name):
         return error(state, 2, 'Set a lower-case full host name such as app01.corp.example.mil.')
-    if (unreadable or any(r.upper() != realm for r in realms) or any(h.lower() != name for h in names)
+    if (unreadable or any(r != realm for r in realms) or any(h.lower() != name for h in names)
             or os.path.exists('/etc/ipa/server.conf')):
         return error(state, 3, 'Unreadable keytab, another realm, host identity or IdM server detected. Check the inventory and realm membership.')
     if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.@-]*', user):
@@ -92,8 +95,7 @@ def state_of(realm, user):
         state['kinit'] = detail[-240:]
         state['sssd'] = run('systemctl', 'is-active', 'sssd')[0] == 0
         state['identity'] = run('getent', '-s', 'sss', 'passwd', user)[0] == 0 and run('id', '--', user)[0] == 0
-        state['healthy'] = (state['keytab'] and state['sssd'] and state['identity']
-                            and bool(re.search(r'(?im)^\s*realm\s*=\s*' + re.escape(realm) + r'\s*$', conf)))
+        state['healthy'] = state['keytab'] and state['sssd'] and state['identity'] and configured_realm
         if state['keytab'] and state['sssd'] and not state['identity']:
             return error(state, 15, 'The test user idm_join_test_user was not found through SSSD: check the name (%s).' % user)
     else:

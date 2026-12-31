@@ -1,6 +1,15 @@
 ---
+- name: IdM | invalidate a possibly unused password from this run in the EE
+  ansible.builtin.include_tasks: undo_api.yml
+  vars:
+    _ij_method: host_mod
+    _ij_options: {setattr: ['userpassword=']}
+    _ij_allowed: [4202]
+  when: _ij_issued
+
 - name: IdM | discard session, command arguments and raw results
   ansible.builtin.set_fact:
+    _ij_issued: false
     _ij_login: {}
     _ij_rpc: {}
     _ij_bundle: {}

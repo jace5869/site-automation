@@ -30,7 +30,7 @@ SERVER = 'idm1.corp.example.mil'
 class Checks(unittest.TestCase):
     def test_names(self):
         for bad in ['localhost', 'localhost.corp.example.mil', 'app01', 'App01.corp.example.mil',
-                    '192.0.2.3', 'app..mil', '-x.example.mil', 'a-.example.mil', 'a' * 64 + '.corp.example.mil']:
+                    '192.0.2.3', 'app01.example.123', 'app..mil', '-x.example.mil', 'a-.example.mil', 'a' * 64 + '.corp.example.mil']:
             self.assertFalse(probe.fqdn(bad), bad)
         self.assertTrue(probe.fqdn(HOST))
 
@@ -59,6 +59,14 @@ class Checks(unittest.TestCase):
                      dict(keys='not a readable keytab'), dict(fail='klist'), dict(sssd='[domain/ad]\nad_domain = example.mil'),
                      dict(sssd='[domain/example.mil]\nid_provider=ad'),
                      dict(conf='realm = CORP.EXAMPLE.MIL\nhost = app02.corp.example.mil')]:
+            self.assertIn('SA-IDMJ-03', self.state(**opts)['error'])
+
+    def test_only_dns_ignores_case(self):
+        conf = 'realm = ' + REALM + '\ndomain = Example.Mil\nhost = ' + HOST.upper()
+        self.assertTrue(self.state(conf, realms='EXAMPLE.MIL', keys='1 host/%s@%s' % (HOST.upper(), REALM),
+                                   sssd='[domain/example.mil]\nipa_domain=example.MIL')['healthy'])
+        for opts in [dict(conf=conf.lower()), dict(conf=conf, keys='1 host/%s@%s' % (HOST, REALM.lower())),
+                     dict(conf=conf, sssd='[domain/example.mil]\nkrb5_realm=' + REALM.lower())]:
             self.assertIn('SA-IDMJ-03', self.state(**opts)['error'])
 
     def test_membership_requires_all_proofs(self):

@@ -50,7 +50,8 @@ group changes, Host Group Administrators.
    mapped as `aap` with permission to update the inventory source. Set `idm_join_sync_inventory`
    to true. The job starts the unique project source for `inventories/idm/idm.yml` in this job's
    inventory once after successful joins. It never writes individual hosts to AAP. A missed sync
-   leaves the join successful.
+   leaves the join successful. For an internal AAP CA, set `report_history_aap_ca_path` to
+   the CA file in the EE.
 
 ## Each run
 
@@ -59,7 +60,7 @@ group changes, Host Group Administrators.
    names in the second question. Use either or both. Wildcards are refused.
 2. Supply any existing IdM host groups separated by commas. Review DNS, SSH, login, sudo, time,
    ports, repository, FIPS and crypto policy results. Check makes no IdM login or API request.
-   It cannot confirm permissions or group names.
+   It cannot confirm permissions or group names. DNF may refresh repository metadata in Check mode.
 3. Launch with **Run** and the same answers. Keep **Join again** at **no** for new hosts.
    **Yes** authorizes replacing a staged password or removing a broken or unfinished same-realm
    installation. This can interrupt logins. A healthy, complete host stays unchanged, including
@@ -77,7 +78,7 @@ an unused password on failure. A successful enrollment consumes it.
 ## Troubleshooting
 
 The job prints a code and a fix. Check the client log at `/var/log/ipaclient-install.log`.
-On failure the job reads matching minutes of the inventory server's KDC, HTTP and Directory
+After an IdM API attempt, failure diagnostics read matching minutes of the inventory server's KDC, HTTP and Directory
 Server logs. **On the IdM server** shows filtered lines or a note if access failed. **Ask ACT**
 includes the same evidence. The inventory name defaults to the IdM server's full name. Set
 `idm_join_server_inventory_name` to its inventory alias or to an empty string to switch this off.
@@ -88,13 +89,15 @@ error preserves the client. It leaves packages and the named host entry in place
 It cannot restore a previous broken enrollment. Check any reported cleanup failure before retrying.
 
 ### SA-IDMJ-01
-Enter lower-case full names (server.domain, any domain) or pick exact inventory names. Run template setup again if a name has changed.
+Enter lower-case full names (server.domain, any domain) or pick exact inventory names. IP addresses
+and names with an all-digit final label are refused. Run template setup again if a name has changed.
 
 ### SA-IDMJ-02
 Set the machine's full lower-case name, for example `app01.corp.example.mil`.
 
 ### SA-IDMJ-03
 Check the host identity, IPA configuration, keytab, realmd and SSSD. Resolve conflicting membership separately.
+Kerberos realm names must match exactly, including case. DNS comparisons ignore case.
 
 ### SA-IDMJ-04
 Check the domain, uppercase realm, login and comma-separated group names.
@@ -145,6 +148,7 @@ replacement with **Join again**.
 ### SA-IDMJ-17
 The client joined, but a later installer step failed. Read the named error, check the service or
 package and correct the cause. The job saves the step in `/var/lib/site-automation-idm-join.pending`.
+The job also saves it when the keytab and SSSD work but the test login is missing.
 A later launch reports it even when the four checks pass. Use **Join again** after checking the
 impact. A clean installation and successful checks clear the marker.
 
@@ -168,3 +172,8 @@ or password. An IdM-only user cannot log in before enrollment.
 
 ### SA-IDMJ-23
 The login cannot become root. Check sudo policy and the Machine credential's privilege escalation settings.
+
+### SA-IDMJ-24
+The connection to the server was lost during the join. The EE tries to invalidate any unused
+password it issued. Check SSH, the client installer log and the host entry in IdM, then run again
+with **Join again = yes**. Other servers in the job continue.

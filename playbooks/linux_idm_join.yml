@@ -38,7 +38,8 @@
       ansible.builtin.assert:
         that:
           - _typed | length + _ij_picks | length > 0
-          - not _typed or _ij_domain is match('^' ~ _ij_label ~ '(?:[.]' ~ _ij_label ~ ')+$')
+          - (_typed + _ij_picks) | select('search', '(^|[.])[0-9]+$') | list | length == 0
+          - not _typed or _ij_domain | lower is match('^' ~ _ij_label ~ '(?:[.]' ~ _ij_label ~ ')+$')
           # Any DNS domain: IdM enrolls hosts outside its own domain too, only realm and server come from the settings.
           - _typed | reject('match', '^(?=.{1,253}$)(?!localhost[.])(?:' ~ _ij_label ~ '[.])+' ~ _ij_label ~ '$') | list | length == 0
         quiet: true

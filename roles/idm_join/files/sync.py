@@ -20,4 +20,4 @@ def start(api, inventory):
 
 
 if __name__ == '__main__':
-    sys.exit(0 if start(Api(connection(), timeout=10), sys.argv[1]) else 1)
+    sys.exit(0 if start(Api(connection(), ca_path=sys.argv[2], timeout=10), sys.argv[1]) else 1)

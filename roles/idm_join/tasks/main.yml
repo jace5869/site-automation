@@ -5,6 +5,7 @@
     _ij_added: []
     _ij_verified: false
     _ij_issued: false
+    _ij_cleanup: []
     _ij_started: "{{ now(fmt='%s') }}"
     _ij_min_minor: "{{ 9 if ansible_version.minor >= 20 else 8 if ansible_version.minor >= 18 else 7 if ansible_version.minor >= 17 else 6 }}"
     _ij_api: 'API not called'
@@ -14,11 +15,21 @@
          | map('trim') | map('lower') | reject('equalto', '') | unique | list }}
 
 - name: IdM | check, enroll and prove this client
+  # An unreachable host normally skips rescue and always. Recheck after each
+  # client task so even a brief disconnect stops this attempt before the next write.
+  vars:
+    _ij_lost: >-
+      {{ _ij_packages.unreachable | default(false) or _ij_temp.unreachable | default(false)
+         or _ij_copy.unreachable | default(false) or _ij_repair.unreachable | default(false)
+         or _ij_offset.unreachable | default(false) or _ij_install.unreachable | default(false)
+         or _ij_probe.unreachable | default(false) or _ij_clear.unreachable | default(false)
+         or _ij_log.unreachable | default(false) or _ij_marker.unreachable | default(false)
+         or _ij_undo.unreachable | default(false) }}
   block:
     - name: IdM | check site settings
       ansible.builtin.assert:
         that:
-          - idm_join_domain is match('^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$')
+          - idm_join_domain | lower is match('^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$')
           - idm_join_realm is match('^[A-Z0-9][A-Z0-9.-]+$')
           - _ij_groups | reject('match', '^[a-zA-Z0-9_.-]+$') | list | length == 0
         quiet: true
@@ -41,7 +52,7 @@
     - name: IdM | use one server for the whole enrollment
       ansible.builtin.set_fact:
         _ij_server: >-
-          {{ idm_join_server or (_ij_srv.stdout_lines | default([]) | select('match', '^[0-9]+ +[0-9]+ +389 +')
+          {{ idm_join_server | lower or (_ij_srv.stdout_lines | default([]) | select('match', '^[0-9]+ +[0-9]+ +389 +')
              | sort | first | default('') | split(' ') | last | lower | regex_replace('[.]$', '')) }}
         _ij_issue: 'SA-IDMJ-05: Set the IdM server FQDN or check LDAP SRV and dig in the EE. See IDM_JOIN.md#sa-idmj-05'
 
@@ -49,7 +60,7 @@
       ansible.builtin.assert:
         that:
           - not _ij_server or _ij_server is match('^[a-z0-9][a-z0-9.-]*[.][a-z][a-z0-9-]*$')
-          - not _ij_server or idm_join_server | length > 0 or _ij_server.endswith('.' ~ idm_join_domain)
+          - not _ij_server or idm_join_server | length > 0 or _ij_server.endswith('.' ~ idm_join_domain | lower)
         quiet: true
         fail_msg: "{{ _ij_issue }}"
 
@@ -77,7 +88,7 @@
 
     - name: IdM | never enroll a different machine from the one requested
       ansible.builtin.assert:
-        that: inventory_hostname == _ij_host
+        that: inventory_hostname | lower == _ij_host
         quiet: true
         fail_msg: "SA-IDMJ-02: Host name differs from the requested full name. Check DNS and hostname. See IDM_JOIN.md#sa-idmj-02"
       when: inventory_hostname in hostvars['localhost']._ij_typed or '.' in inventory_hostname
@@ -112,12 +123,22 @@
       when: ansible_check_mode and (not _ij_before.healthy or _ij_before.pending | default('') | length > 0)
 
     - name: IdM | run only for a client that needs enrollment
-      ansible.builtin.include_tasks: enroll.yml
+      ansible.builtin.include_tasks:
+        file: enroll.yml
+        apply: &join_guard
+          ignore_unreachable: true
+          when: not _ij_lost
       when: not ansible_check_mode and (not _ij_before.healthy or _ij_before.pending | default('') | length > 0)
   rescue:
     - name: IdM | diagnose and undo only this attempt
-      ansible.builtin.include_tasks: failure.yml
+      ansible.builtin.include_tasks:
+        file: failure.yml
+        apply: *join_guard
   always:
+    - name: IdM | remember a disconnect before discarding client results
+      ansible.builtin.set_fact:
+        _ij_disconnected: "{{ _ij_lost }}"
+
     - name: IdM | discard session and enrollment secrets
       ansible.builtin.include_tasks: discard.yml
 
@@ -125,4 +146,13 @@
       ansible.builtin.file:
         path: "{{ _ij_temp.path }}"
         state: absent
-      when: _ij_temp.path is defined
+      register: _ij_remove_ca
+      ignore_unreachable: true
+      when: not _ij_disconnected and _ij_temp.path is defined
+
+    - name: IdM | stop only the disconnected host
+      ansible.builtin.fail:
+        msg: >-
+          SA-IDMJ-24: connection to the server lost during the join: check it, then run again with Join again = yes.
+          {{ 'Check cleanup in IdM.' if _ij_cleanup else '' }} See IDM_JOIN.md#sa-idmj-24
+      when: _ij_disconnected or _ij_remove_ca is unreachable
