@@ -88,10 +88,10 @@ class Routes(unittest.TestCase):
         for shown, allowed in [([choice], True), ([choice, dict(choice, x=[])], False),
                                ([dict(choice, c="B")], False), ([dict(choice, svm="other")], False)]:
             cause = dict(chain={"vols": [volume]}, links=["expand", "snapshots"])
-            doc = dict(causes=[cause], netapp={"volumes": [volume.copy()]}, me={"links": []})
+            doc = dict(causes=[cause], netapp={"volumes": [volume.copy()]}, me={"links": ["expand"]})
             host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
             self.assertEqual("expand_href" in cause, allowed)
-            self.assertNotIn("expand_href", doc["netapp"]["volumes"][0])
+            self.assertEqual("expand_href" in doc["netapp"]["volumes"][0], allowed)
             self.assertEqual(cause["snapshots_href"], "/portal/ops/snapshots?cluster=A&volume=vol")
 
     def expand_doc(self, entries, **over):
@@ -131,6 +131,62 @@ class Routes(unittest.TestCase):
         self.assertEqual(len(c_vol["expand_options"]), 2)
         self.assertEqual(len(c_aggr["expand_options"]), 3)
 
+    def test_expand_uses_only_live_luns(self):
+        for names, field in ((["q1/lun0", "q2/lun0"], "expand_options"), (["q1/lun0"], "expand_href"),
+                             (["q2/lun0"], "expand_why")):
+            with self.subTest(names=names):
+                doc, shown = self.expand_doc(self.ALL[:1] + [("san", "old/lun0")])
+                san = doc["netapp"]["volumes"][0]
+                san["lun_rows"] = [dict(name=n) for n in names]
+                doc["causes"][2]["chain"]["vols"].pop()
+                host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
+                for row in (san, doc["causes"][1], doc["causes"][2]):
+                    self.assertEqual({"expand_href", "expand_options", "expand_why"} & set(row), {field})
+                    self.assertEqual(row[field], san[field])
+                    self.assertNotIn("choice=1", str(row[field]))
+                if field == "expand_options":
+                    self.assertEqual([o["label"] for o in san[field]], ["q1/lun0"])
+
+    def test_expand_aggregate_distinguishes_same_lun(self):
+        doc, shown = self.expand_doc([("san", "q1/lun0")] * 2)
+        san, other = doc["netapp"]["volumes"]
+        other.update(name="san", svm="svm1", lun_rows=[dict(name="q1/lun0")])
+        shown[1]["svm"] = "svm1"
+        cause = doc["causes"][2]
+        cause["chain"]["vols"][1].update(name="san", svm="svm1")
+        host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
+        self.assertEqual([o["label"] for o in cause["expand_options"]], ["svm / san · q1/lun0", "svm1 / san · q1/lun0"])
+        doc, shown = self.expand_doc([("san", "q1/lun0")] * 2)
+        host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
+        self.assertIn("expand_why", doc["causes"][2])
+
+    def test_expand_missing_fields(self):
+        host_sheet.volume_links(dict(netapp=None, me=None, causes=[{}, dict(chain=None, links=None)]), None, "/")
+        doc, shown = self.expand_doc(self.ALL)
+        doc["netapp"]["aggregates"].extend([dict(expand_blocked=True), dict(id=None, expand_blocked=True)])
+        doc["causes"].extend([dict(links=["expand"]), dict(chain=dict(vols=None), links=["expand"])])
+        del doc["netapp"]["volumes"][0]["id"]
+        del doc["datastores"][0]["vol_id"]
+        shown[0]["x"] = [{}]
+        shown[2]["x"] = [dict(href=None)]
+        host_sheet.volume_links(doc, {"volumes": shown}, "/")
+        for row in (doc["datastores"][0], doc["netapp"]["volumes"][1], *doc["causes"][:2], *doc["causes"][-2:]):
+            self.assertIn("expand_why", row)
+        self.assertEqual(len(doc["causes"][2]["expand_options"]), 1)
+
+    def test_expand_missing_identity_or_blocked(self):
+        for change in (dict(cluster=None), dict(svm=""), dict(expand_blocked=True), dict(aggr_ids=["a1", "full"])):
+            doc, shown = self.expand_doc(self.ALL)
+            san = doc["netapp"]["volumes"][0]
+            san.update(change)
+            doc["netapp"]["aggregates"].append(dict(id="full", expand_blocked=True))
+            for entry in shown[:2]:
+                entry.update(c=san["cluster"], svm=san["svm"])
+            host_sheet.volume_links(doc, {"volumes": shown}, "/")
+            for row in [san, doc["datastores"][0]] + doc["causes"][:2] + san["lun_rows"]:
+                self.assertNotIn("None%", row["expand_why"])
+                self.assertFalse({"expand_href", "expand_options"} & set(row))
+
     def test_expand_says_why_and_never_guesses(self):
         doc, shown = self.expand_doc(self.ALL[:1])                 # the datastore's own LUN is not in the list
         host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
@@ -149,10 +205,11 @@ class Routes(unittest.TestCase):
         doc, shown = self.expand_doc(self.ALL)                     # a stale volume without its SVM name must not break the page
         doc["netapp"]["volumes"][0].update(stale=True, svm="")
         host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
-        self.assertIn("newest volume list", doc["datastores"][0]["expand_why"])
-        doc, shown = self.expand_doc(self.ALL, me={"links": []}, causes=[])   # no right to run Expand: nothing at all
-        host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
-        self.assertNotIn("expand_", json.dumps(doc))
+        self.assertIn("missing", doc["datastores"][0]["expand_why"])
+        for me in (None, {}, {"links": None}, {"links": []}):
+            doc, shown = self.expand_doc(self.ALL, me=me)   # even when the cause lists Expand
+            host_sheet.volume_links(doc, {"volumes": shown}, "/portal/")
+            self.assertNotIn("expand_", json.dumps(doc))
 
     def test_real_expand_choice(self):
         text = site_ontap_expand.choice_text(dict(cluster="SITEA", address="sitea", svm="svm", volume="vol",

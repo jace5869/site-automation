@@ -1491,15 +1491,15 @@ class ViNetAppChromeTests(unittest.TestCase):
         cdp.go(base + "/portal/ops?freeze=1")
         self.assertTrue(cdp.wait_js("document.querySelector('a.gl-tab[data-tab=\"vmware\"]').getAttribute('aria-selected') === 'true'", timeout=15))
 
-        # 4. NetApp tab via hash -> aggrs, SnapMirror, disks, ONTAP drift, EMS worst-known + unread, plain expand link
+        # 4. NetApp tab via hash -> aggrs, SnapMirror, disks, ONTAP drift, EMS worst-known + unread
         cdp.go(base + "/portal/ops?freeze=1#netapp")
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-ems-panel')", timeout=15))
         na_txt = cdp.js("document.getElementById('vi-netapp').innerText")
         self.assertIn("aggr1_ssd_a01", na_txt)
         self.assertIn("9.13.1P9", na_txt)
         self.assertIn("DRIFT", na_txt)
-        self.assertIn("Expand: run NetApp - expand volume", na_txt)
-        self.assertFalse(cdp.js("(document.querySelector('[data-pane=\"netapp\"] a[data-expand-link]').getAttribute('href') || '').includes('?')"))
+        self.assertNotIn("Expand: run NetApp - expand volume", na_txt)
+        self.assertFalse(cdp.js("!!document.querySelector('[aria-label=\"Replication\"] a[data-expand-link]')"))
         # A8: EMS events panel keeps worst KNOWN critical severity AND shows unread cluster separately
         ems_txt = cdp.js("document.getElementById('vn-ems-panel').innerText")
         self.assertIn("disk.fail.reported", ems_txt)

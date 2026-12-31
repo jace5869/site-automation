@@ -23,8 +23,12 @@ def sample():
             for n in names]
     luns[0]["expand_href"] = HREF + "lun1"
     luns[1]["expand_why"] = "not in the newest volume list - run NetApp - refresh volume list"
-    san.update(lun_rows=luns, expand_options=[dict(label=n, sub="datastore DS-SITEA-SQL0%d" % (i + 1), href=HREF + "lun%d" % (i + 1))
-                                              for i, n in enumerate(names)])
+    san.update(svm="svm1", lun_rows=luns, expand_options=[dict(label=names[0], sub="datastore DS-SITEA-SQL01", href=HREF + "lun1")])
+    # Same volume and LUN names on a FlexGroup whose second aggregate is the one we open.
+    flex = dict(san, id="flex", svm="svm2", aggr_id="a2", aggr_ids=["a2", na["aggregates"][0]["id"]],
+                lun_rows=[dict(luns[0], id="flex:lun1", expand_href=HREF + "flex")], expand_href=HREF + "flex")
+    del flex["expand_options"]
+    na["volumes"].append(flex)
     nfs["expand_href"] = HREF + "nfs"
     na["aggregates"][0]["expand_blocked"], na["aggregates"][1]["expand_blocked"] = False, True
     stores = doc["datastores"]
@@ -73,7 +77,7 @@ class ExpandBrowserTests(unittest.TestCase):
             self.assertEqual(hrefs("a[data-expand-link]"), [HREF + "lun1"])
             self.assertIn("Not offered", cdp.js("document.querySelector('.gl-sheet table.hx-luns').innerText"))
             cdp.js("document.querySelector('.gl-sheet [data-expand-menu]').click()")
-            self.assertEqual(hrefs(".gl-menu a"), [HREF + "lun1", HREF + "lun2"])
+            self.assertEqual(hrefs(".gl-menu a"), [HREF + "lun1"])
             shot("volume-luns", width)
             # one entry: straight to the form
             sheet("netapp/vol/" + na["volumes"][1]["id"], width)
@@ -91,10 +95,20 @@ class ExpandBrowserTests(unittest.TestCase):
             sheet("netapp/aggr/" + na["aggregates"][0]["id"], width)
             self.assertEqual(hrefs("a[data-expand-link]"), [])
             cdp.js("document.querySelector('.gl-sheet [data-expand-menu]').click()")
-            self.assertEqual(len(hrefs(".gl-menu a")), 2, json.dumps(hrefs(".gl-menu a")))
+            san = na["volumes"][0]
+            labels = cdp.js("Array.from(document.querySelectorAll('.gl-sheet .gl-menu a span'), n => n.textContent)")
+            suffix = " / " + san["name"] + " · " + san["lun_rows"][0]["name"]
+            self.assertEqual(len(labels), 2)
+            self.assertEqual(dict(zip(labels, hrefs(".gl-menu a"))), {"svm1" + suffix: HREF + "lun1", "svm2" + suffix: HREF + "flex"})
+            self.assertFalse(cdp.js("""!!document.querySelector('[aria-label="Replication"] a[data-expand-link]')"""))
             shot("aggregate", width)
             sheet("netapp/aggr/" + na["aggregates"][1]["id"], width)
             self.assertIn("the aggregate is over its limit", cdp.js("document.querySelector('.gl-sheet').innerText"))
+
+        doc["me"]["links"] = []
+        for aggr in na["aggregates"][:2]:
+            sheet("netapp/aggr/" + aggr["id"], 1280)
+            self.assertFalse(cdp.js("""!!document.querySelector('.gl-sheet :is([data-expand-menu], [data-expand-link], .gl-expand-why)')"""))
 
 
 if __name__ == "__main__":

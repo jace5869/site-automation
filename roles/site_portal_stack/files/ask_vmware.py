@@ -668,7 +668,7 @@ _HOWTO_RX = re.compile(
 _WHATIS_RX = re.compile(r"^(?:please[ ,]+)?(?:(?:(?:can|could)\s+you\s+)?(?:tell|show)\s+me\s+)?what(?:\s+is|['’]s)\b", re.I)
 # Settings of a host or cluster: never answered with a VM power job.
 _SETTING_RX = re.compile(
-    r"(?<![\w-])(?:ha|high availability|drs|evc|vsan|fault tolerance|admission control|dpm|ssh|esxi shell|lockdown|ntp|services?|alarms?)(?![\w-])", re.I,
+    r"(?<![\w.-])(?:ha|high availability|drs|evc|vsan|fault tolerance|admission control|dpm|ssh|esxi shell|lockdown|ntp|services?|alarms?)(?![\w-]|\.\w)", re.I,
 )
 
 
@@ -676,8 +676,20 @@ def guard_question(question):
     """Instructions can carry the same job suggestion as an order, without refusing the question."""
     q = str(question or "").strip()
     lead = _HOWTO_RX.match(q)
-    msg, templates = _change_request(q[lead.end():] if lead else q)
-    if lead or not msg:
+    if lead:
+        split = r"[;!?\n]|\.(?![\w-])"
+        if _WHATIS_RX.match(q):
+            split += r"|,\s*and\b|\b(?:and\s+)?then\b"
+        parts = re.split(split, q[lead.end():], flags=re.I)
+        for part in parts[1:]:
+            part = part.strip()
+            if part and not _HOWTO_RX.match(part):
+                msg, templates = _change_request(part)
+                if msg:
+                    return msg + '\nAsk "how do I ..." for the steps.', templates
+        return "", _change_request(parts[0])[1]
+    msg, templates = _change_request(q)
+    if not msg:
         return "", templates
     return msg + '\nAsk "how do I ..." for the steps.', templates
 
@@ -1460,17 +1472,30 @@ def build_model_prompt(question_scrubbed, last_reading=None):
     return task, "\n".join(lines)
 
 
+_HOWTO_CLAIM_RX = re.compile(
+    r"(?<!do )(?<!can )(?<!should )\b(?:i|we)(?:['’](?:ve|ll|m|re|d)|\s+(?:(?:already|just|now|successfully)\s+)*"
+    r"(?:have|had|will|shall|can|could|am|are|did|[a-z]+ed|set|shut|ran|made|took|put|sent|began|brought))\b"
+    r"|(?:^|[.!?]\s*)done\b", re.I,
+)
+
+
 def _clean_howto(value):
     from ask_act import scrub
 
     if not isinstance(value, dict):
         return None
 
+    claim = False
+
     def clean(item, limit):
+        nonlocal claim
         if not isinstance(item, str):
             return ""
         plain = "".join(c for c in " ".join(item.split()) if unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
-        return scrub(plain).strip()[:limit]
+        plain = scrub(plain).strip()
+        if _HOWTO_CLAIM_RX.search(plain):
+            claim = True
+        return plain[:limit]
 
     result = {"title": clean(value.get("title"), 120), "answer": clean(value.get("answer"), 600)}
     for key, limit in (("before", 5), ("steps", 12), ("after", 4)):
@@ -1479,10 +1504,10 @@ def _clean_howto(value):
         if isinstance(items, list):
             for item in items:
                 line = clean(item, 300)
-                if line:
+                if line and len(result[key]) < limit:
                     result[key].append(line)
-                    if len(result[key]) == limit:
-                        break
+    if claim:
+        return None
     return result if result["answer"] or result["steps"] else None
 
 

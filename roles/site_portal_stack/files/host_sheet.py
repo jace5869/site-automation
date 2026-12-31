@@ -87,46 +87,74 @@ def volume_links(doc, shown, base):
     Each volume, LUN and datastore gets its own: expand_href (exactly one list entry), expand_options (several LUNs:
     the person picks) or expand_why. A volume name alone is not unique. Never pick an arbitrary LUN."""
     entries = {}
-    for v in (shown or {}).get("volumes", []):
-        entries.setdefault((v.get("c"), v.get("svm"), v.get("v")), []).append(v)
+    for v in (shown or {}).get("volumes") or []:
+        key = (v.get("c"), v.get("svm"), v.get("v"))
+        if all(key):
+            entries.setdefault(key, []).append(v)
 
     def lun_of(e):
         return lun_rel(e.get("lun"), e.get("v"))
 
-    def links(found):
-        """-> the fields for these list entries; one entry's link opens at once, several are a list to pick from"""
-        usable = [e for e in found if len(e.get("x") or []) == 1]
-        if len(found) == 1 and usable:
+    def links(found, pick=False, multi=False):
+        usable = [e for e in found if len(e.get("x") or []) == 1 and (e["x"][0] or {}).get("href")]
+        if len(found) == 1 and usable and not pick:
             return {"expand_href": found[0]["x"][0]["href"]}
         if usable:
-            return {"expand_options": [{"label": lun_of(e) or e["v"], "sub": "datastore " + e["ds"] if e.get("ds") else "",
-                                        "href": e["x"][0]["href"]} for e in usable]}
+            options = {}
+            for e in usable:
+                lun = lun_of(e)
+                label = lun or e["v"]
+                if multi:
+                    label = e["svm"] + " / " + e["v"] + (" · " + lun if lun else "")
+                href = e["x"][0]["href"]
+                if label in options and options[label]["href"] != href:
+                    return {"expand_why": "more than one target has the same name"}
+                options[label] = dict(label=label, sub="datastore " + e["ds"] if e.get("ds") else "", href=href)
+            return {"expand_options": list(options.values())}
         why = next((e["off"] for e in found if e.get("off")), "")
         return {"expand_why": why or "not in the newest volume list - run NetApp - refresh volume list"}
 
-    me = set(doc.get("me", {}).get("links", []))
-    na = doc.get("netapp", {})
-    blocked = {a["id"]: a for a in na.get("aggregates", []) if a.get("expand_blocked")}
-    volumes, stopped = {}, {}          # stopped: volume -> why nothing on it may grow now
-    for v in na.get("volumes", []):
+    me = set((doc.get("me") or {}).get("links") or [])
+    na = doc.get("netapp") or {}
+    blocked = {a["id"]: a for a in na.get("aggregates") or [] if a.get("id") and a.get("expand_blocked")}
+    volumes, stopped, live = {}, {}, {}
+    pick = set()
+    for v in na.get("volumes") or []:
         key = (v.get("cluster"), v.get("svm"), v.get("name"))
-        volumes[v.get("id")] = v
+        if v.get("id"):
+            volumes[v["id"]] = v
         if "snapshots" in me and key[0] and key[2]:
             v["snapshots_href"] = base + "ops/snapshots?" + urlencode(dict(cluster=key[0], volume=key[2]))
-        if "expand" not in me or not all(key):
+        if "expand" not in me:
             continue
-        full = next((blocked[i] for i in v.get("aggr_ids") or [v.get("aggr_id")] if i in blocked), None)
-        why = "the last NetApp read is old" if v.get("stale") else (
-            "aggregate %s is over the %s%% limit" % (full.get("name"), full.get("expand_max_pct")) if full else "")
+        full = next((blocked[i] for i in v.get("aggr_ids") or [] if i in blocked), blocked.get(v.get("aggr_id")))
+        why = ""
+        if not all(key):
+            why = "the cluster, SVM or volume name is missing"
+        elif v.get("stale"):
+            why = "the last NetApp read is old"
+        elif full or v.get("expand_blocked"):
+            name = "aggregate " + full["name"] if full and full.get("name") else "the aggregate"
+            pct = (full or v).get("expand_max_pct")
+            why = name + (" is over the %s%% limit" % pct if pct is not None else " is over its limit")
+        rows = v.get("lun_rows") or []
+        found = entries.get(key, [])
+        if rows:
+            names = {l["name"] for l in rows if l.get("name")}
+            found = [e for e in found if lun_of(e) in names]
+            if len(rows) > 1 and found and not why:
+                pick.add(key)
         if why:
             stopped[key] = why
-        found = entries.get(key, [])
-        v.update({"expand_why": why} if why else links(found))
-        for lun in v.get("lun_rows") or []:
+        else:
+            live[key] = found
+        v.update({"expand_why": why} if why else links(found, key in pick))
+        for lun in rows:
             lun.update({"expand_why": why} if why else links([e for e in found if lun_of(e) == lun.get("name")]))
     stores = {}
-    for d in doc.get("datastores", []):
-        stores[d.get("id")] = d
+    for d in doc.get("datastores") or []:
+        if d.get("id"):
+            stores[d["id"]] = d
         back, v = d.get("backed_by") or {}, volumes.get(d.get("vol_id"))
         if "expand" not in me:
             continue
@@ -137,20 +165,28 @@ def volume_links(doc, shown, base):
             d["expand_why"] = stopped[key]
         else:
             lun = lun_rel(back.get("lun"), back.get("volume"))
-            d.update(links([e for e in entries.get(key, []) if lun_of(e) == lun]))
-    for cause in doc.get("causes", []):
-        vols = [(v.get("cluster"), v.get("svm"), v.get("name")) for v in cause["chain"].get("vols", [])]
-        if len(vols) == 1 and "snapshots" in cause["links"] and vols[0][0] and vols[0][2]:
+            d.update(links([e for e in live.get(key, []) if lun_of(e) == lun]))
+    for cause in doc.get("causes") or []:
+        chain = cause.get("chain") or {}
+        vols = [(v.get("cluster"), v.get("svm"), v.get("name")) for v in chain.get("vols") or []]
+        allowed = cause.get("links") or []
+        if len(vols) == 1 and "snapshots" in allowed and vols[0][0] and vols[0][2]:
             cause["snapshots_href"] = base + "ops/snapshots?" + urlencode(dict(cluster=vols[0][0], volume=vols[0][2]))
-        if "expand" not in cause["links"]:
+        if "expand" not in me or "expand" not in allowed:
             continue
-        store = stores.get(cause.get("obj_id")) if cause.get("obj_kind") == "ds" else None
-        if store:
-            cause.update((k, store[k]) for k in ("expand_href", "expand_options", "expand_why") if k in store)
+        kind, oid = cause.get("obj_kind"), cause.get("obj_id")
+        if kind in ("ds", "vol"):
+            obj = (stores if kind == "ds" else volumes).get(oid)
+            if obj:
+                cause.update((k, obj[k]) for k in ("expand_href", "expand_options", "expand_why") if k in obj)
+            else:
+                cause["expand_why"] = "no matching datastore or volume found"
+        elif kind == "aggr" and oid in blocked:
+            cause["expand_why"] = "the aggregate is over its limit"
         else:
-            found = [e for key in vols if key not in stopped for e in entries.get(key, [])]
+            found = [e for key in vols for e in live.get(key, [])]
             why = next((stopped[key] for key in vols if key in stopped), "")
-            cause.update({"expand_why": why} if why and not found else links(found))
+            cause.update({"expand_why": why} if why and not found else links(found, bool(pick.intersection(vols)), len(vols) > 1))
     return doc
 
 

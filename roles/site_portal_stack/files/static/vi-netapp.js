@@ -3101,12 +3101,21 @@
   }
   // An aggregate itself does not grow here: pick one of its volumes or LUNs, fullest first.
   function aggrExpand(a, vols) {
+    if (((ST.data && ST.data.me && ST.data.me.links) || []).indexOf("expand") < 0) return null;
     if (a.expand_blocked) return {expand_why: "the aggregate is over its limit"};
-    var opts = [];
+    var opts = [], targets = Object.create(null), ambiguous = false;
+    function add(v, lun, sub, href) {
+      if (!href) return;
+      var label = vols.length > 1 ? v.svm + " / " + v.name + (lun ? " \u00B7 " + lun : "") : lun || v.name;
+      if (targets[label] && targets[label] !== href) ambiguous = true;
+      if (!targets[label]) opts.push({label: label, sub: sub, href: href});
+      targets[label] = href;
+    }
     vols.slice().sort(function (x, y) { return (isNum(y.pct) ? y.pct : -1) - (isNum(x.pct) ? x.pct : -1); }).forEach(function (v) {
-      if (v.expand_href) opts.push({label: v.name, sub: pctTxt(v.pct), href: v.expand_href});
-      else (v.expand_options || []).forEach(function (o) { opts.push({label: v.name + " \u00B7 " + o.label, sub: o.sub, href: o.href}); });
+      if (v.expand_href) add(v, v.lun_rows && v.lun_rows.length === 1 ? v.lun_rows[0].name : "", pctTxt(v.pct), v.expand_href);
+      else (v.expand_options || []).forEach(function (o) { add(v, o.label, o.sub, o.href); });
     });
+    if (ambiguous) return {expand_why: "more than one target has the same name"};
     if (opts.length) return {expand_options: opts};
     return vols.some(function (v) { return v.expand_why; }) ? {expand_why: "none of its volumes can be expanded now \u2014 open a volume to see why"} : null;
   }
@@ -3118,7 +3127,10 @@
     if (!a) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "This aggregate is missing from the current inventory."), isRefresh: isRefresh});
     var na = (ST.data && ST.data.netapp) || {};
     var maxPct = isNum(a.expand_max_pct) ? a.expand_max_pct : na.aggr_max_pct;
-    var vols = (na.volumes || []).filter(function (v) { return (v.aggr_id && v.aggr_id === a.id) || (!v.aggr_id && v.aggr === a.name && v.cluster === a.cluster); });
+    var vols = (na.volumes || []).filter(function (v) {
+      return (a.id && (v.aggr_id === a.id || (v.aggr_ids || []).indexOf(a.id) >= 0)) ||
+        (!v.aggr_id && !(v.aggr_ids || []).length && v.aggr === a.name && v.cluster === a.cluster);
+    });
     var body = [];
     body.push(el("div", "gl-bigbar", [
       a.stale ? sevChip("notread", a.stale_label) : null,
@@ -4785,7 +4797,6 @@
     var sms = (na.snapmirror || []).filter(function (s) { return inSite(s.src_site) || inSite(s.dst_site); });
     rep.appendChild(smTable(sms, {}));
     rep.appendChild(el("div", "gl-actions", [
-      el("a", "gl-btn sm", [expandLabel(), el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {href: expandHref(), "data-expand-link": "1"}),
       el("a", "gl-btn sm", ["SnapMirror page", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {href: BASE + "ops/snapmirror"}),
       el("a", "gl-btn sm", ["NetApp snapshots page", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {href: BASE + "ops/snapshots"})
     ]));

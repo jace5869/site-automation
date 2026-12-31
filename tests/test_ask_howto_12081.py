@@ -43,9 +43,9 @@ class Guidance(unittest.TestCase):
             self.assertTrue(vm.parse_model_reply(json.dumps({"howto": bad}))["error"], bad)
         text = "<img onerror=bad>"
         reply = {"title": 1, "steps": [None, [], {}, True, " \x00" + text + "\x7f\u202e "],
-                 "before": "not a list", "after": [123, " done "], "command": "ignored"}
+                 "before": "not a list", "after": [123, " check "], "command": "ignored"}
         self.assertEqual(vm.parse_model_reply({"howto": reply})["howto"],
-                         dict(title="", answer="", steps=[text], before=[], after=["done"]))
+                         dict(title="", answer="", steps=[text], before=[], after=["check"]))
         self.assertEqual(vm.parse_model_reply('{"howto":{"answer":"A cluster feature."}}')["howto"]["steps"], [])
 
     def test_guard(self):
@@ -72,6 +72,33 @@ class Guidance(unittest.TestCase):
         for q in ("Which VMs are on?", "How many hosts?", "List snapshots", "Is HA on?", "What is HA?"):
             self.assertEqual(vm.guard_question(q), ("", []))
         self.assertTrue(vm.guard_question("Delete the snapshots and explain how to turn on HA")[0])
+
+    def test_orders_after_guidance(self):
+        order = "Power off app-ha-01"
+        for sep in (". ", "; ", "! ", "? ", "\n", ", and ", " and then ", " then "):
+            self.assertEqual(vm.guard_question("What is HA" + sep + order), vm.guard_question(order))
+        self.assertEqual(vm.guard_question("How do I check HA; delete all VM snapshots"),
+                         vm.guard_question("delete all VM snapshots"))
+        for q in ("How do I enter maintenance mode and power off the host?",
+                  "How do I check app-ha-01.corp.example.mil and restart it?",
+                  "How do I check version 8.0 and power off the host?", "What is HA? How do I delete snapshots?"):
+            self.assertFalse(vm.guard_question(q)[0], q)
+
+    def test_setting_names_in_dns(self):
+        for host in ("ntp.corp.example.mil", "app-ha-01.ha.example.mil"):
+            self.assertEqual(vm.guard_question("power off " + host)[1], ["VM - shut down"])
+        self.assertEqual(vm.guard_question("turn off HA.")[1], [])
+
+    def test_claim_drops_whole_answer(self):
+        for claim in ("I have powered off app-ha-01", "I've enabled HA", "I will change HA", "I’ll start",
+                      "I can start the job", "we have changed HA", "Done, HA is now on", "I restarted it"):
+            for key in HOWTO:
+                value = claim if key in ("title", "answer") else ["Review settings.", claim]
+                result = vm.parse_model_reply({"howto": dict(HOWTO, **{key: value})})
+                self.assertIsNone(result["howto"], (key, claim))
+                self.assertTrue(result["error"])
+        good = dict(HOWTO, title="How do I set up HA?", answer="You can enable HA. vCenter will check the hosts.")
+        self.assertEqual(vm.parse_model_reply({"howto": good})["howto"], good)
 
     def test_prompt(self):
         for q in ("What is the memory of those?", "what's the oldest of them"):
@@ -180,10 +207,11 @@ class Portal(unittest.TestCase):
 
     @patch.object(ask_act, "run_prompt")
     def test_orders_errors_missing_and_live(self, model):
-        for order in ("turn on HA", "delete the snapshots"):
+        for order in ("turn on HA", "delete the snapshots", "What is HA? Power off app-ha-01"):
             result = self.ask(order)
             self.assertEqual(result["model"], "guard")
-            self.assertNotIn("VM - shut down", str(result))
+            if "Power off" not in order:
+                self.assertNotIn("VM - shut down", str(result))
         model.assert_not_called()
         for stream in (False, True):
             model.return_value = json.dumps({"howto": HOWTO}), "fake"
@@ -192,6 +220,10 @@ class Portal(unittest.TestCase):
             self.assertNotIn("Previous reading", model.call_args.args[3])
             model.return_value = '{"howto":{"steps":[42]}}', "fake"
             self.assertIn("error", self.ask("How to turn on HA", stream, 200 if stream else 400, "error"))
+            model.return_value = json.dumps({"howto": dict(HOWTO, after=["I'll start it."])}), "fake"
+            error = self.ask(QUESTION, stream, 200 if stream else 400, "error")
+            self.assertIn("No usable answer", error["error"])
+            self.assertNotIn("I'll start", str(error))
             model.return_value = '{"missing":"VM tags"}', "fake"
             self.assertEqual(self.ask("List VM tags", stream)["sentence"], "Not in the live data: VM tags")
             model.return_value = json.dumps(OLD), "fake"

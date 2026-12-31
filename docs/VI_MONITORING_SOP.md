@@ -185,7 +185,7 @@ Ask “What is HA?” for an explanation or “How do I turn on HA?” for gener
 ### Work with an answer
 
 1. Click a heading to sort. After ten rows, click **Show more (N more)** for the rest. Click **×** (**Remove filter: [label]**) to rerun without that filter.
-2. **Copy** copies numbered steps or table rows. **Download CSV** saves the results as a file. **Show these on VI & NetApp** marks the matching rows on the page, and **Clear** removes the marks.
+2. **Copy** copies numbered steps or table rows. **Download CSV** saves results. **Show these on VI & NetApp** marks matching rows. **Clear** removes the marks.
 3. Rate the answer with **Helpful** or **Not helpful**.
 4. On a job card, use **Last report** (with the report time when known) or **Fill in the Run form** when offered. ACT never starts jobs. If needed, click **Ask for access**, then **Send request**.
 
@@ -273,7 +273,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 1. If **Old VM snapshots** appears under **Needs attention**, check the age and size. VM snapshots live on datastores. Use the VM - snapshot report for details.
 2. NetApp snapshots live inside volumes. Once they use more than 100% of the **snap reserve**, they take up data space. The **NetApp snapshots page** link below **Replication** lists NetApp snapshots.
-3. Aggregate details also offer cleanup, and **Expand** with a list of their volumes. On a problem, check that each link points at the right target.
+3. Aggregate details offer cleanup and **Expand**. Pick a volume or LUN. Check each problem link's target.
 
 ### Expand a volume
 
@@ -418,7 +418,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
-| 1.208.1 | 2026-12-31 | Ask ACT explains terms and steps | 5 |
+| 1.208.1 | 2026-12-31 | Ask ACT explains terms and steps; Expand opens with the volume, LUN or datastore selected | 5, 7 |
 | 1.208.0 | 2026-12-31 | Request resize | 8 |
 | 1.207.0 | 2026-12-31 | VM history | 1, 2 |
 | 1.206.0 | 2026-12-31 | None | None |
