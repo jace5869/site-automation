@@ -37,7 +37,7 @@ from test_vm_rightsize_tab import SqliteRightsizeConn, _make_vm  # noqa: E402
 
 
 class VmResizeBrowserTests(unittest.TestCase):
-    def _setup(self):
+    def _setup(self, resize_enabled="1"):
         tmp = tempfile.mkdtemp(prefix="vmrz-browser-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
         raw_db = sqlite3.connect(":memory:", check_same_thread=False)
@@ -84,6 +84,7 @@ class VmResizeBrowserTests(unittest.TestCase):
             "PORTAL_PROXY_SECRET": "test-secret",
             "PORTAL_TIME_ZONE": "Europe/Berlin",
             "PORTAL_VM_RESIZE_PARTNER_GROUPS": json.dumps([["app01", "app02"]]),
+            "PORTAL_VM_RESIZE_ENABLED": resize_enabled,   # 1.208.0: off by default; the full-flow test runs it on
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, aap=aap, log=sp.Log(os.path.join(tmp, "audit.jsonl")), cache_catalog=False, start_ad=False)
@@ -167,6 +168,41 @@ class VmResizeBrowserTests(unittest.TestCase):
                         [...document.querySelectorAll('.rz-job-wrap, .rz-tw, .rz-job-wrap table, .rz-job-wrap td')]
                           .every(el => el.scrollWidth <= el.clientWidth + 1);
                     })()"""), "Size wrapping or overflow at %s %d" % (theme, w))
+
+    def test_off_shows_disabled_request_button_with_reason_in_chrome(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        base, portal, aap = self._setup(resize_enabled="0")
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.call("Runtime.enable")
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", source="""
+          window.__errs = [];
+          window.addEventListener('error', e => window.__errs.push(e.message || 'err'));
+          window.addEventListener('unhandledrejection', e => window.__errs.push(String(e.reason)));
+        """)
+        cdp.go(base + "/portal/ops?freeze=1#rightsize")
+        # Button is there, disabled, and the empty-tick state already says why
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-rs-resize]')", timeout=15))
+        self.assertTrue(cdp.js("document.querySelector('[data-rs-resize]').disabled"))
+        self.assertIn("portal_vm_resize_enabled", cdp.js("document.querySelector('[data-rs-resize]').title"))
+        # Tick one row: the cue sits next to the button
+        cdp.js("document.querySelector('[data-rs-tick]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-rs-resize-reason]')", timeout=5))
+        reason = cdp.js("document.querySelector('[data-rs-resize-reason]').textContent")
+        self.assertIn("Not enabled", reason)
+        self.assertIn("VM resize is not enabled on this portal", reason)
+        self.assertTrue(cdp.js("document.querySelector('[data-rs-resize]').disabled"))
+        self.assertEqual(cdp.js("window.__errs"), [])
+        # One button, not a second copy of the cue
+        self.assertEqual(cdp.js("document.querySelectorAll('[data-rs-resize]').length"), 1)
+        for theme in ("light", "dark"):
+            cdp.js("document.documentElement.dataset.theme='%s'" % theme)
+            for w in (1280, 800):
+                cdp.set_viewport(w, 900)
+                time.sleep(0.15)
+                self.assertEqual(check_no_overflow(cdp, w), [], "resize-off %s %d" % (theme, w))
 
     def test_full_resize_flow_in_chrome(self):
         browser = rf.find_browser()

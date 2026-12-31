@@ -753,6 +753,7 @@
   /* ---------- resize request helpers ---------- */
   function resizeInfo() {
     var rz = ST.data && ST.data.resize;
+    if (rz && rz.gated === true && rz.reason) return rz;   // 1.208.0: feature off - button shown disabled
     return (rz && rz.enabled === true && rz.url) ? rz : null;
   }
   function fmtGbShort(v) {
@@ -764,6 +765,10 @@
     if (!rz) return null;
     var max = isNum(rz.max) && rz.max > 0 ? Math.floor(rz.max) : 10;
     var tabStale = !!(ST.data && ST.data.stale);
+    if (rz.gated === true) {
+      return {rz: rz, max: max, tabStale: tabStale, gated: true, usable: [], blocked: Object.create(null),
+        backCpu: 0, backGb: 0, addCpu: 0, addGb: 0, disabled: true, reason: rz.reason};
+    }
     var blocked = Object.create(null);
     var usable = [];
     var usedPartners = Object.create(null);
@@ -864,8 +869,9 @@
       if (rsState) {
         btns0.push(E("button", "gl-btn sm primary", "Request resize \u203A", {
           type: "button", disabled: true, "data-rs-resize": "1",
-          title: rsState.tabStale ? "Results are older than 36 h" : "Tick at least one VM first"
+          title: rsState.gated ? rsState.reason : (rsState.tabStale ? "Results are older than 36 h" : "Tick at least one VM first")
         }));
+        if (rsState.gated) btns0.push(E("span", "rs-rz-reason", [E("b", null, "Not enabled"), " \u00B7 " + rsState.reason], {"data-rs-resize-reason": "1", role: "status"}));
       }
       bulkEl.appendChild(E("span", "rsb-bulk-b", btns0));
       return;
@@ -885,7 +891,7 @@
         })
       ];
       if (rsState.disabled) {
-        acts.push(E("span", "rs-rz-reason", rsState.reason, {"data-rs-resize-reason": "1", role: "status"}));
+        acts.push(E("span", "rs-rz-reason", rsState.gated ? [E("b", null, "Not enabled"), " \u00B7 " + rsState.reason] : rsState.reason, {"data-rs-resize-reason": "1", role: "status"}));
       }
       acts.push(E("button", "gl-btn sm primary", "Request resize \u203A", {
         type: "button", disabled: rsState.disabled, "data-rs-resize": "1",

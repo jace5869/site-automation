@@ -129,6 +129,10 @@ portal_public_url: https://stigman.example.mil/portal/
 ## AAP job that checks and records a placement before approval
 # portal_vm_deploy_placement_template: "VM - deploy placement change"
 
+## 1.208.0: true turns on VM resize requests (Right-sizing > Request resize). false: the button
+## shows disabled with "Not enabled" and the reason. Needs the VM - resize (approved) workflow.
+# portal_vm_resize_enabled: false
+
 ## true = an approver may approve or deny a run they started themselves
 # portal_allow_self_approval: false
 

@@ -1604,6 +1604,7 @@
       PORTAL_VM_RIGHTSIZE_MIN_VCPUS_WINDOWS: "{{ vm_rightsize_min_vcpus_windows | default(2) | int | string }}"                                         # 1.208.0
       PORTAL_VM_RIGHTSIZE_MIN_MEM_GB: "{{ vm_rightsize_min_mem_gb | default(2) | float | string }}"                                                     # 1.208.0
       PORTAL_VM_RIGHTSIZE_MIN_MEM_GB_WINDOWS: "{{ vm_rightsize_min_mem_gb_windows | default(4) | float | string }}"                                     # 1.208.0
+      PORTAL_VM_RESIZE_ENABLED: "{{ portal_vm_resize_enabled | default(false) | bool | string }}"                                                     # 1.208.0
       PORTAL_VM_RESIZE_MAX: "{{ vm_resize_max | default(10) | int | string }}"                                                                          # 1.208.0
       PORTAL_VM_RESIZE_PARTNER_GROUPS: "{{ vm_resize_partner_groups | default([], true) | to_json }}"                                                   # 1.208.0
       PORTAL_VM_PROTECTED: "{{ vmware_protected_vms | default([], true) | to_json }}"                                                                   # 1.208.0

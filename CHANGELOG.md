@@ -22,6 +22,8 @@
   unimportant VM.
 
 **To set up**
+0. VM resize is off by default (`portal_vm_resize_enabled: false`). The button shows as **Not enabled** with the reason.
+   Set `portal_vm_resize_enabled: true` in `all.yml` and run **Site portal - deploy** only after the steps below are done.
 1. Sync the project in AAP.
 2. In `aap_templates_credentials`, map `vmware`, `aap` and `report_db_reader`. Without the report database reader the
    check job and the workflow are not built.

@@ -96,6 +96,13 @@ class PureOpsResizeTests(unittest.TestCase):
             code = "SA-RESIZE-%02d" % n
             self.assertIn(code, ops_resize.JOB_CODE_FIX, code)
 
+    def test_resize_enabled_flag_defaults_off(self):
+        self.assertFalse(ops_resize.policy_from_env({})["enabled"])
+        self.assertFalse(ops_resize.policy_from_env({"PORTAL_VM_RESIZE_ENABLED": "0"})["enabled"])
+        self.assertFalse(ops_resize.policy_from_env({"PORTAL_VM_RESIZE_ENABLED": "False"})["enabled"])
+        self.assertTrue(ops_resize.policy_from_env({"PORTAL_VM_RESIZE_ENABLED": "True"})["enabled"])
+        self.assertTrue(ops_resize.policy_from_env({"PORTAL_VM_RESIZE_ENABLED": "1"})["enabled"])
+
     def test_reason_validation(self):
         ok, err = ops_resize.check_reason("Give back unused capacity")
         self.assertEqual((ok, err), ("Give back unused capacity", None))
@@ -408,8 +415,11 @@ class PortalResizeHttpTests(unittest.TestCase):
             "PORTAL_TIME_ZONE": "Europe/Berlin",
             "PORTAL_VM_RESIZE_PARTNER_GROUPS": json.dumps([["app01", "app02"]]),
         }
+        env["PORTAL_VM_RESIZE_ENABLED"] = "1"          # 1.208.0: off by default; these tests run with it on
         if env_extra:
             env.update(env_extra)
+        for k in [k for k, v in env.items() if v is None]:   # None in env_extra = leave the setting unset
+            del env[k]
         self.cfg = sp.Config(env)
         self.portal = sp.Portal(self.cfg, aap=self.aap, log=sp.Log(os.path.join(self.tmp, "audit.jsonl")), cache_catalog=False, start_ad=False)
         wall = Mock(spec=["collector", "lock"], lock=threading.Lock())
@@ -482,6 +492,53 @@ class PortalResizeHttpTests(unittest.TestCase):
         self.assertEqual(self._req("GET", "/api/ops/resize?ids=%s:%s" % (VC_A, VM_1), RUNNER_CN)[0], 404)
         self.assertEqual(self._req("GET", "/ops/resize", RUNNER_CN)[0], 404)
         self.assertEqual(self._req("POST", "/api/ops/resize", RUNNER_CN, body={})[0], 404)
+
+    def test_resize_off_by_default_refuses_and_shows_disabled(self):
+        self._build_server(env_extra={"PORTAL_VM_RESIZE_ENABLED": None})   # setting not given at all
+        self.assertFalse(self.cfg.vm_resize_policy["enabled"])
+        # POST refused with RESIZE-OFF; nothing launched in AAP
+        payload = {"reason": "Give back unused capacity", "vms": [{"id": "%s:%s" % (VC_A, VM_1), "new_cpu": 4, "new_memory_mb": 16384}]}
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, body=payload)
+        self.assertEqual(st, 403, txt)
+        out = json.loads(txt)
+        self.assertEqual(out["code"], "RESIZE-OFF")
+        self.assertIn("RESIZE-OFF: VM resize is not enabled on this portal.", out["error"])
+        self.assertIn("portal_vm_resize_enabled", out["error"])
+        self.assertEqual(self.aap.launches, [])
+        # Refused even with a bad body (gate runs before the body is read)
+        st, txt = self._req("POST", "/api/ops/resize", RUNNER_CN, raw_body=b"not json")
+        self.assertEqual((st, json.loads(txt)["code"]), (403, "RESIZE-OFF"))
+        # Preview GET and the request page refused too
+        st, txt = self._req("GET", "/api/ops/resize?ids=%s:%s" % (VC_A, VM_1), RUNNER_CN)
+        self.assertEqual((st, json.loads(txt)["code"]), (403, "RESIZE-OFF"))
+        st, page = self._req("GET", "/ops/resize", RUNNER_CN)
+        self.assertEqual(st, 403)
+        self.assertIn("portal_vm_resize_enabled", page)
+        # Right-sizing: the button data stays, gated with the reason, not enabled
+        st, txt = self._req("GET", "/api/ops/rightsize", RUNNER_CN)
+        self.assertEqual(st, 200)
+        rz = json.loads(txt)["resize"]
+        self.assertFalse(rz["enabled"])
+        self.assertTrue(rz["gated"])
+        self.assertEqual(rz["reason"], sp.RESIZE_OFF_REASON)
+        self.assertNotIn("url", rz)
+        # Viewer without Run access still gets no gate info (template check first)
+        st, txt = self._req("GET", "/api/ops/rightsize", VIEWER_CN)
+        self.assertFalse(json.loads(txt)["resize"].get("gated", False))
+        # Enabled on: the same POST is not refused as RESIZE-OFF and the rightsize doc is live again
+        self._build_server(env_extra={"PORTAL_VM_RESIZE_ENABLED": "1"})
+        st, txt = self._req("GET", "/api/ops/rightsize", RUNNER_CN)
+        rz = json.loads(txt)["resize"]
+        self.assertTrue(rz["enabled"])
+        self.assertNotIn("gated", rz)
+        self.assertEqual(rz["max"], 10)
+
+    def test_rightsize_js_shows_not_enabled_cue_and_disabled_button(self):
+        js = (ROOT / "roles" / "site_portal_stack" / "files" / "static" / "vi-rightsize.js").read_text(encoding="utf-8")
+        self.assertIn("rz.gated === true", js)
+        self.assertIn('[E("b", null, "Not enabled")', js)
+        self.assertGreaterEqual(js.count('disabled: true, "data-rs-resize": "1"'), 1)
+        self.assertIn('disabled: rsState.disabled, "data-rs-resize"', js)
 
     def test_launch_contract_csrf_dup_keys_rate_limit_and_forged_inputs(self):
         # CSRF bad token
