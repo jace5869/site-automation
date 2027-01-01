@@ -10,6 +10,8 @@
   the snapshots in `/var/lib/site-automation/before-after/` (root only). Earlier Before snapshots are kept,
   differences do not fail the job, Check mode writes nothing, and it works on RHEL 8 (Python 3.6) with the newest
   ansible-core.
+- Tested over SSH with sudo on AlmaLinux 8, 9 and 10 with ansible-core 2.16 and 2.22. Not tested on a RHEL server with
+  STIG settings.
 
 **To set up** ([docs/BEFORE_AFTER.md](docs/BEFORE_AFTER.md))
 1. Sync the project in AAP.

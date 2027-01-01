@@ -418,8 +418,9 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.210.0 | 2027-01-02 | Unchanged | - |
 | 1.209.0 | 2027-01-01 | Unchanged | - |
-| 1.208.1 | 2026-12-31 | Ask ACT explains terms and steps; Expand opens with the volume, LUN or datastore selected; History help | 5, 7, 8 |
+| 1.208.1 | 2026-12-31 | Ask ACT explains terms and steps; Expand opens with the item selected; History help | 5, 7, 8 |
 | 1.208.0 | 2026-12-31 | Request resize | 8 |
 | 1.207.0 | 2026-12-31 | VM history | 1, 2 |
 | 1.206.0 | 2026-12-31 | None | None |
