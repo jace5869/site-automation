@@ -30,15 +30,21 @@ Each server prints one short list of lines:
 ## What it does not compare
 
 It compares installed RPM packages, systemd service states, listening TCP/UDP ports (ignoring PID
-changes alone), persistent mounts (`/tmp` and `/dev/shm` kept, self-changing kernel/runtime mounts
-left out), and local user/group numbers. It does **not** compare contents of files, configuration
-settings, or kernel parameters (`sysctl`).
+changes alone), persistent mounts (`/tmp` and `/dev/shm` kept), and local user/group numbers. It
+does **not** compare contents of files, configuration settings, or kernel parameters (`sysctl`).
+To cut noise, it leaves out transient service instances (user, session, connection, crash) and
+non-failed static units (failed units are always shown), and groups temporary wildcard UDP ports
+under `udp temporary port` by program name. For mounts, it leaves out kernel/runtime mounts, mounts
+below `autofs`, and container mounts (`overlay`, `/var/lib/containers`, `/run`, `netns`, container
+`shm`), and records device names, network sources, and bind roots without disk UUIDs.
 
 ## Old snapshots
 
-Every Before snapshot is kept; nothing is deleted automatically. To remove old snapshot and
-comparison files on a server (for example older than 30 days):
+Every Before snapshot is kept; nothing is deleted automatically. To remove only this job's old
+snapshot and comparison files on a server (for example older than 30 days):
 
 ```text
-find /var/lib/site-automation/before-after -maxdepth 1 -type f -mtime +30 -delete
+find /var/lib/site-automation/before-after -maxdepth 1 -type f \
+  \( -name 'before-*.json' -o -name 'after-*.json' \
+  -o -name 'compare-*.json' -o -name 'compare-*.csv' \) -mtime +30 -delete
 ```

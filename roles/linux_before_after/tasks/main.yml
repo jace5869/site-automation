@@ -33,7 +33,7 @@
       _bin=$(command -v "$_cand" 2>/dev/null || true)
       [ -n "$_bin" ] || continue
       [ -x "$_bin" ] || continue
-      _ver=$("$_bin" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 6) else 1)' 2>/dev/null)
+      _ver=$("$_bin" -I -B -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 6) else 1)' 2>/dev/null)
       _rc=$?
       if [ "$_rc" -eq 0 ]; then
         _py="$_bin"
@@ -50,7 +50,7 @@
       fi
       exit 127
     fi
-    exec "$_py" - job --step {{ _ba_step | quote }} --dir {{ _ba_dir | quote }} --timeout {{ _ba_timeout | int }} --host-label {{ inventory_hostname | quote }} --max-per-topic 10{{ ' --check' if ansible_check_mode else '' }} <<'__SA_BEFORE_AFTER_EOF__'
+    exec "$_py" -I -B - job --step {{ _ba_step | quote }} --dir {{ _ba_dir | quote }} --timeout {{ _ba_timeout | int }} --host-label {{ inventory_hostname | quote }} --max-per-topic 10{{ ' --check' if ansible_check_mode else '' }} <<'__SA_BEFORE_AFTER_EOF__'
     {{ lookup('ansible.builtin.file', role_path ~ '/files/server_snapshot.py') }}
     __SA_BEFORE_AFTER_EOF__
   args:
@@ -63,7 +63,6 @@
   register: _ba_run
   check_mode: false
   failed_when: false
-  no_log: true
   changed_when: >-
     _ba_run.rc | default(1) == 0
     and ((_ba_run.stdout_lines | default([])) | map('trim') | select('match', '^__SA_BA_RESULT__ [{]"changed":true,') | list | length > 0)

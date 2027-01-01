@@ -8,6 +8,7 @@ mounts, and local accounts, and compares Before and After snapshots.
 import argparse
 import csv
 import datetime
+import errno
 import io
 import ipaddress
 import json
@@ -39,6 +40,8 @@ EXCLUDED_MOUNT_FSTYPES = frozenset((
     "devpts",
     "devtmpfs",
     "efivarfs",
+    "fuse-overlayfs",
+    "fuse.fuse-overlayfs",
     "fuse.gvfsd-fuse",
     "fuse.lxcfs",
     "fuse.portal",
@@ -47,6 +50,7 @@ EXCLUDED_MOUNT_FSTYPES = frozenset((
     "mqueue",
     "nfsd",
     "nsfs",
+    "overlay",
     "proc",
     "pstore",
     "ramfs",
@@ -59,15 +63,47 @@ EXCLUDED_MOUNT_FSTYPES = frozenset((
 ))
 
 # Mount-point prefixes whose runtime/ephemeral mounts appear and disappear by
-# themselves (logins under /run/user, systemd credentials, container overlays).
+# themselves (logins under /run/user, systemd credentials, container storage).
 # /tmp and /dev/shm are intentionally kept so STIG mount-option changes show up.
 EXCLUDED_MOUNT_PREFIXES = (
     "/proc",
     "/sys",
     "/run",
-    "/var/lib/containers/storage",
+    "/var/run",
+    "/var/lib/containers",
     "/var/lib/docker",
 )
+
+# Network filesystem types whose remote source is always recorded in mounts.
+NETWORK_MOUNT_FSTYPES = frozenset((
+    "9p",
+    "afs",
+    "ceph",
+    "cifs",
+    "davfs",
+    "fuse.ceph",
+    "fuse.davfs2",
+    "fuse.glusterfs",
+    "fuse.rclone",
+    "fuse.s3fs",
+    "fuse.sshfs",
+    "glusterfs",
+    "lustre",
+    "ncpfs",
+    "nfs",
+    "nfs4",
+    "smb3",
+    "smbfs",
+))
+
+DEFAULT_LOCAL_PORT_RANGE = (32768, 60999)
+_WILDCARD_UDP_ADDRS = frozenset(("0.0.0.0", "[::]", "*", "[::ffff:0.0.0.0]"))
+_STDERR_ERROR_PREFIXES = ("error:", "Error", "Failed")
+_EPHEMERAL_USER_SVC_RE = re.compile(r"^(?:user|user-runtime-dir)@[0-9]+$")
+_ENABLED_DISABLED_STATES = frozenset(("enabled", "disabled", "enabled-runtime", "masked", "masked-runtime"))
+_SERVICE_KIND_ORDER = ("failed", "stopped", "started", "enabled/disabled", "other")
+_SERVICE_KIND_RANK = dict((k, i) for i, k in enumerate(_SERVICE_KIND_ORDER))
+_MAX_ENTRY_CHARS = 200
 
 _SS_PROC_RE = re.compile(r'\("((?:[^"\\]|\\.)*)"[,)]')
 _MOUNT_OCTAL_RE = re.compile(r"\\(040|011|012|134)")
@@ -184,14 +220,34 @@ def get_host_name(root="/"):
     return "unknown"
 
 
+def _classify_stderr(stderr_bytes):
+    """Classify stderr of a zero-exit command.
+
+    Returns (is_error, note_text). Lines starting with 'error:', 'Error', or
+    'Failed' make the topic incomplete with the first such line as note;
+    other non-empty lines produce a note only.
+    """
+    lines = []
+    for raw_line in _split_raw_lines(stderr_bytes):
+        text = raw_line.decode("utf-8", errors="replace").strip()
+        if text:
+            lines.append(text)
+    if not lines:
+        return False, ""
+    for line in lines:
+        if line.startswith(_STDERR_ERROR_PREFIXES):
+            return True, _one_line(line)[:200]
+    return False, _one_line("; ".join(lines))[:200]
+
+
 def _run_program(program, args, timeout):
     """Locate program on PATH and run without a shell under a time limit.
 
-    Returns (ok, stdout_bytes, error_note).
+    Returns (ok, stdout_bytes, note, stderr_is_error).
     """
     exe = shutil.which(program)
     if not exe:
-        return False, b"", "%s not found on PATH" % program
+        return False, b"", "%s not found on PATH" % program, True
     env = dict(os.environ)
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
@@ -205,16 +261,17 @@ def _run_program(program, args, timeout):
             env=env,
         )
     except subprocess.TimeoutExpired:
-        return False, b"", "%s timed out after %ss" % (program, timeout)
+        return False, b"", "%s timed out after %ss" % (program, timeout), True
     except OSError as exc:
-        return False, b"", "%s could not be started: %s" % (program, _one_line(exc))
-    stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+        return False, b"", "%s could not be started: %s" % (program, _one_line(exc)), True
     if proc.returncode != 0:
+        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
         first_err = _one_line(stderr.splitlines()[0])[:200] if stderr else ""
         if first_err:
-            return False, b"", "%s exited with code %d: %s" % (program, proc.returncode, first_err)
-        return False, b"", "%s exited with code %d" % (program, proc.returncode)
-    return True, proc.stdout, ""
+            return False, b"", "%s exited with code %d: %s" % (program, proc.returncode, first_err), True
+        return False, b"", "%s exited with code %d" % (program, proc.returncode), True
+    stderr_err, stderr_note = _classify_stderr(proc.stderr)
+    return True, proc.stdout, stderr_note, stderr_err
 
 
 def _sorted_dict(mapping):
@@ -222,15 +279,18 @@ def _sorted_dict(mapping):
 
 
 def collect_packages(timeout):
-    ok, out_bytes, err = _run_program(
+    ok, out_bytes, note, stderr_err = _run_program(
         "rpm",
         ["-qa", "--qf", r"%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n"],
         timeout,
     )
     if not ok:
-        return {"status": "unavailable", "items": {}, "notes": [err]}
+        return {"status": "unavailable", "items": {}, "notes": [note]}
     if not out_bytes.strip():
-        return {"status": "unavailable", "items": {}, "notes": ["rpm returned no output"]}
+        notes = ["rpm returned no output"]
+        if note:
+            notes.append("rpm: %s" % note)
+        return {"status": "unavailable", "items": {}, "notes": notes}
     items = {}
     bad_lines = 0
     for raw_line in _split_raw_lines(out_bytes):
@@ -247,10 +307,28 @@ def collect_packages(timeout):
     sorted_items = dict((k, sorted(items[k])) for k in sorted(items))
     notes = []
     status = "ok"
+    if note:
+        notes.append("rpm: %s" % note)
+    if stderr_err:
+        status = "incomplete"
     if bad_lines:
         status = "incomplete"
         notes.append("rpm output had %d unparseable line(s)" % bad_lines)
     return {"status": status, "items": sorted_items, "notes": notes}
+
+
+def _is_ephemeral_service(unit_name):
+    """Return True for transient per-user, session, connection, or crash service instances."""
+    base = unit_name[:-8] if unit_name.endswith(".service") else unit_name
+    if _EPHEMERAL_USER_SVC_RE.match(base):
+        return True
+    if base.startswith(("session-", "run-", "dbus-:")):
+        return True
+    if base.startswith("sshd@") and len(base) > len("sshd@"):
+        return True
+    if base.startswith("systemd-coredump@") and len(base) > len("systemd-coredump@"):
+        return True
+    return False
 
 
 def collect_services(timeout):
@@ -260,12 +338,16 @@ def collect_services(timeout):
     parse_issues = False
     uf_empty = False
 
-    ok_uf, out_uf, err_uf = _run_program(
+    ok_uf, out_uf, note_uf, err_uf = _run_program(
         "systemctl",
         ["list-unit-files", "--type=service", "--no-legend", "--no-pager"],
         timeout,
     )
     if ok_uf:
+        if note_uf:
+            notes.append("systemctl list-unit-files: %s" % note_uf)
+        if err_uf:
+            parse_issues = True
         if not out_uf.strip():
             uf_empty = True
             notes.append("systemctl list-unit-files returned no output")
@@ -280,19 +362,25 @@ def collect_services(timeout):
                 if len(parts) < 2:
                     bad += 1
                     continue
+                if _is_ephemeral_service(parts[0]):
+                    continue
                 items["enabled:" + parts[0]] = parts[1]
             if bad:
                 parse_issues = True
                 notes.append("systemctl list-unit-files had %d unparseable line(s)" % bad)
     else:
-        notes.append("systemctl list-unit-files failed: %s" % err_uf)
+        notes.append("systemctl list-unit-files failed: %s" % note_uf)
 
-    ok_lu, out_lu, err_lu = _run_program(
+    ok_lu, out_lu, note_lu, err_lu = _run_program(
         "systemctl",
         ["list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"],
         timeout,
     )
     if ok_lu:
+        if note_lu:
+            notes.append("systemctl list-units: %s" % note_lu)
+        if err_lu:
+            parse_issues = True
         sources_ok += 1
         bad = 0
         for raw_line in _split_raw_lines(out_lu):
@@ -303,12 +391,14 @@ def collect_services(timeout):
             if len(parts) < 4:
                 bad += 1
                 continue
+            if _is_ephemeral_service(parts[0]):
+                continue
             items["running:" + parts[0]] = "%s/%s" % (parts[2], parts[3])
         if bad:
             parse_issues = True
             notes.append("systemctl list-units had %d unparseable line(s)" % bad)
     else:
-        notes.append("systemctl list-units failed: %s" % err_lu)
+        notes.append("systemctl list-units failed: %s" % note_lu)
 
     if uf_empty:
         return {"status": "unavailable", "items": {}, "notes": notes}
@@ -404,25 +494,49 @@ def _parse_ss_addr(addr_part):
         return None
 
 
-def _normalize_ss_local(raw):
-    """Normalize ss Local Address:Port including zoned IPv6 and plain * addresses."""
+def _parse_ss_local(raw):
+    """Parse ss Local Address:Port into (norm_addr, port_part_or_None)."""
     if not raw:
-        return None
+        return None, None
     if raw == "*":
-        return "*"
+        return "*", None
     if ":" in raw:
         addr_part, _, port_part = raw.rpartition(":")
         if _valid_port(port_part):
             norm_addr = _parse_ss_addr(addr_part)
             if norm_addr is not None:
-                return "%s:%s" % (norm_addr, port_part)
-    return _parse_ss_addr(raw)
+                return norm_addr, port_part
+    norm_addr = _parse_ss_addr(raw)
+    if norm_addr is not None:
+        return norm_addr, None
+    return None, None
 
 
-def collect_ports(timeout):
-    ok, out_bytes, err = _run_program("ss", ["-H", "-l", "-t", "-u", "-n", "-p"], timeout)
+def _read_local_port_range(root):
+    """Read <root>/proc/sys/net/ipv4/ip_local_port_range, falling back to Linux defaults."""
+    path = os.path.join(root, "proc", "sys", "net", "ipv4", "ip_local_port_range")
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return DEFAULT_LOCAL_PORT_RANGE
+    parts = raw.decode("utf-8", errors="replace").split()
+    if len(parts) >= 2:
+        try:
+            low = int(parts[0])
+            high = int(parts[1])
+            if 0 <= low <= high <= 65535:
+                return (low, high)
+        except ValueError:
+            pass
+    return DEFAULT_LOCAL_PORT_RANGE
+
+
+def collect_ports(timeout, root="/"):
+    ok, out_bytes, note, stderr_err = _run_program("ss", ["-H", "-l", "-t", "-u", "-n", "-p"], timeout)
     if not ok:
-        return {"status": "unavailable", "items": {}, "notes": [err]}
+        return {"status": "unavailable", "items": {}, "notes": [note]}
+    low_port, high_port = _read_local_port_range(root)
     by_key = {}
     bad_lines = 0
     for raw_line in _split_raw_lines(out_bytes):
@@ -437,11 +551,22 @@ def collect_ports(timeout):
         if proto not in ("tcp", "udp"):
             bad_lines += 1
             continue
-        local_addr = _normalize_ss_local(parts[4])
-        if local_addr is None:
+        norm_addr, port_part = _parse_ss_local(parts[4])
+        if norm_addr is None:
             bad_lines += 1
             continue
-        key = "%s %s" % (proto, local_addr)
+        if (
+            proto == "udp"
+            and norm_addr in _WILDCARD_UDP_ADDRS
+            and port_part is not None
+            and port_part != "*"
+            and low_port <= int(port_part) <= high_port
+        ):
+            key = "udp temporary port"
+        elif port_part is not None:
+            key = "%s %s:%s" % (proto, norm_addr, port_part)
+        else:
+            key = "%s %s" % (proto, norm_addr)
         names = by_key.setdefault(key, set())
         if len(parts) == 7:
             for match in _SS_PROC_RE.findall(parts[6]):
@@ -449,6 +574,10 @@ def collect_ports(timeout):
     sorted_items = dict((k, sorted(by_key[k])) for k in sorted(by_key))
     notes = []
     status = "ok"
+    if note:
+        notes.append("ss: %s" % note)
+    if stderr_err:
+        status = "incomplete"
     if bad_lines:
         status = "incomplete"
         notes.append("ss output had %d unparseable line(s)" % bad_lines)
@@ -459,68 +588,173 @@ def _unescape_mount_path(path):
     return _MOUNT_OCTAL_RE.sub(lambda m: _MOUNT_OCTAL_MAP[m.group(1)], path)
 
 
-def _is_excluded_mount(mountpoint, fstype):
+def _is_ascii_digits(text):
+    return bool(text) and all("0" <= ch <= "9" for ch in text)
+
+
+def _is_network_mount(fstype, source):
+    if fstype in NETWORK_MOUNT_FSTYPES:
+        return True
+    if fstype.startswith(("nfs", "cifs", "smb")):
+        return True
+    if source.startswith("//") or ":/" in source:
+        return True
+    return False
+
+
+def _format_mount_value(fstype, source, opts, fs_root="/"):
+    parts = [fstype]
+    if source and (_is_network_mount(fstype, source) or source.startswith("/dev/")):
+        parts.append(source)
+    if fs_root and fs_root != "/":
+        parts.append("root=%s" % fs_root)
+    if opts:
+        parts.append(opts)
+    return " ".join(parts)
+
+
+def _combine_mount_opts(mount_opts, super_opts=""):
+    m_set = set(opt for opt in mount_opts.split(",") if opt)
+    s_set = set(opt for opt in super_opts.split(",") if opt) if super_opts else set()
+    combined = m_set | s_set
+    if "ro" in m_set or "ro" in s_set:
+        combined.discard("rw")
+        combined.add("ro")
+    return ",".join(sorted(combined))
+
+
+def _is_excluded_mount(mountpoint, fstype, autofs_points=()):
     if fstype in EXCLUDED_MOUNT_FSTYPES:
         return True
     for prefix in EXCLUDED_MOUNT_PREFIXES:
         if mountpoint == prefix or mountpoint.startswith(prefix + "/"):
             return True
+    for ap in autofs_points:
+        if ap and ap != "/" and (mountpoint == ap or mountpoint.startswith(ap + "/")):
+            return True
+    padded = mountpoint + "/"
+    if (
+        "/netns/" in padded
+        or "/containers/storage/" in padded
+        or "/overlay-containers/" in padded
+        or "/docker/containers/" in padded
+    ):
+        return True
+    if fstype == "tmpfs" and (mountpoint.endswith("/userdata/shm") or mountpoint.endswith("/mounts/shm")):
+        return True
     return False
 
 
 def collect_mounts(root):
+    mountinfo_path = os.path.join(root, "proc", "self", "mountinfo")
     mounts_path = os.path.join(root, "proc", "self", "mounts")
+    use_mountinfo = True
+    source_path = mountinfo_path
     try:
-        with open(mounts_path, "rb") as fh:
+        with open(mountinfo_path, "rb") as fh:
             raw = fh.read()
+    except FileNotFoundError:
+        use_mountinfo = False
+        source_path = mounts_path
+        try:
+            with open(mounts_path, "rb") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            return {
+                "status": "unavailable",
+                "items": {},
+                "notes": ["could not read %s: %s" % (mounts_path, _one_line(exc))],
+            }
     except OSError as exc:
         return {
             "status": "unavailable",
             "items": {},
-            "notes": ["could not read %s: %s" % (mounts_path, _one_line(exc))],
+            "notes": ["could not read %s: %s" % (mountinfo_path, _one_line(exc))],
         }
-    items = {}
+
+    parsed = []
+    autofs_points = set()
     bad_lines = 0
     for raw_line in _split_raw_lines(raw):
         line = raw_line.decode("utf-8", errors="replace")
         if not line.strip():
             continue
         parts = line.split()
-        if len(parts) < 4:
-            bad_lines += 1
+        if use_mountinfo:
+            try:
+                sep = parts.index("-", 6)
+            except ValueError:
+                bad_lines += 1
+                continue
+            if (
+                len(parts) != sep + 4
+                or not _is_ascii_digits(parts[0])
+                or not _is_ascii_digits(parts[1])
+                or ":" not in parts[2]
+            ):
+                bad_lines += 1
+                continue
+            fs_root = _unescape_mount_path(parts[3])
+            mountpoint = _unescape_mount_path(parts[4])
+            fstype = parts[sep + 1]
+            source = _unescape_mount_path(parts[sep + 2])
+            opts = _combine_mount_opts(parts[5], parts[sep + 3])
+        else:
+            if len(parts) < 4:
+                bad_lines += 1
+                continue
+            source = _unescape_mount_path(parts[0])
+            mountpoint = _unescape_mount_path(parts[1])
+            fstype = parts[2]
+            opts = _combine_mount_opts(parts[3])
+            fs_root = "/"
+        if fstype == "autofs":
+            autofs_points.add(mountpoint)
+        parsed.append((mountpoint, fstype, source, opts, fs_root))
+
+    items = {}
+    for mountpoint, fstype, source, opts, fs_root in parsed:
+        if _is_excluded_mount(mountpoint, fstype, autofs_points=autofs_points):
             continue
-        mountpoint = _unescape_mount_path(parts[1])
-        fstype = parts[2]
-        if _is_excluded_mount(mountpoint, fstype):
-            continue
-        opts = ",".join(sorted(opt for opt in parts[3].split(",") if opt))
-        items[mountpoint] = "%s %s" % (fstype, opts) if opts else fstype
+        items[mountpoint] = _format_mount_value(fstype, source, opts, fs_root=fs_root)
+
     notes = []
     status = "ok"
     if bad_lines:
         status = "incomplete"
-        notes.append("%s had %d unparseable line(s)" % (mounts_path, bad_lines))
+        notes.append("%s had %d unparseable line(s)" % (source_path, bad_lines))
     return {"status": status, "items": _sorted_dict(items), "notes": notes}
 
 
-def _read_account_file(path, prefix, items_lists):
-    """Read /etc/passwd or /etc/group, keeping only <prefix>:<name> -> integer id(s)."""
+def _read_account_file(path, prefix, expected_fields, items_lists):
+    """Read /etc/passwd (7 fields) or /etc/group (4 fields), keeping only <prefix>:<name> -> integer id(s)."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read()
     except OSError as exc:
-        return False, 0, "could not read %s: %s" % (path, _one_line(exc))
+        return False, 0, 0, 0, "could not read %s: %s" % (path, _one_line(exc))
+    valid = 0
     bad = 0
+    nis = 0
     for raw_line in _split_raw_lines(raw):
         if not raw_line.strip():
             continue
+        if raw_line.startswith((b"+", b"-")):
+            nis += 1
+            continue
         parts = raw_line.split(b":")
-        if len(parts) < 3 or not parts[0] or not _ASCII_DIGITS_RE.match(parts[2]):
+        if (
+            len(parts) != expected_fields
+            or not parts[0]
+            or not parts[0].strip()
+            or not _ASCII_DIGITS_RE.match(parts[2])
+        ):
             bad += 1
             continue
         name = parts[0].decode("utf-8", errors="replace")
         items_lists.setdefault(prefix + name, []).append(int(parts[2]))
-    return True, bad, ""
+        valid += 1
+    return True, valid, bad, nis, ""
 
 
 def collect_accounts(root):
@@ -529,18 +763,23 @@ def collect_accounts(root):
     sources_ok = 0
     parse_issues = False
 
-    for rel_parts, prefix, label in (
-        (("etc", "passwd"), "user:", "/etc/passwd"),
-        (("etc", "group"), "group:", "/etc/group"),
+    for rel_parts, prefix, expected_fields, label in (
+        (("etc", "passwd"), "user:", 7, "/etc/passwd"),
+        (("etc", "group"), "group:", 4, "/etc/group"),
     ):
         path = os.path.join(root, *rel_parts)
-        ok, bad, err = _read_account_file(path, prefix, items_lists)
+        ok, valid, bad, nis, err = _read_account_file(path, prefix, expected_fields, items_lists)
         if ok:
             sources_ok += 1
+            if nis:
+                notes.append("%s had %d NIS line(s) skipped" % (label, nis))
             if bad:
                 parse_issues = True
                 # Never echo raw passwd/group fields into notes.
                 notes.append("%s had %d malformed line(s)" % (label, bad))
+            if valid == 0 and bad == 0:
+                parse_issues = True
+                notes.append("%s is empty" % label)
         else:
             notes.append(err)
 
@@ -566,7 +805,7 @@ def take_snapshot(root="/", timeout=DEFAULT_TIMEOUT):
         "topics": {
             "packages": collect_packages(timeout),
             "services": collect_services(timeout),
-            "ports": collect_ports(timeout),
+            "ports": collect_ports(timeout, root=root),
             "mounts": collect_mounts(root),
             "accounts": collect_accounts(root),
         },
@@ -586,6 +825,50 @@ def _same_path_or_file(path_a, path_b):
         return False
 
 
+def _forbidden_file_ids(forbidden_inputs):
+    ids = set()
+    for inp in forbidden_inputs:
+        if not inp:
+            continue
+        try:
+            st = os.stat(inp)
+            ids.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+    return ids
+
+
+def _check_output_name_at(dir_fd, filename, display_path, forbidden_inputs=(), forbidden_names=()):
+    """Validate target filename inside dir_fd: never overwrite inputs, symlinks, devices, pipes, or dirs."""
+    if not filename or "/" in filename or filename in (".", ".."):
+        raise SnapshotError("invalid output file name: %s" % display_path)
+    if filename in forbidden_names:
+        raise SnapshotError("refusing to overwrite input file: %s" % display_path)
+    forbidden_ids = _forbidden_file_ids(forbidden_inputs)
+    try:
+        st = os.stat(filename, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        raise SnapshotError("cannot inspect output path %s: %s" % (display_path, _one_line(exc)))
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise SnapshotError("refusing to write through symbolic link: %s" % display_path)
+        if stat.S_ISDIR(st.st_mode):
+            raise SnapshotError("refusing to overwrite directory: %s" % display_path)
+        if stat.S_ISFIFO(st.st_mode):
+            raise SnapshotError("refusing to overwrite pipe: %s" % display_path)
+        if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+            raise SnapshotError("refusing to overwrite device: %s" % display_path)
+        if not stat.S_ISREG(st.st_mode):
+            raise SnapshotError("refusing to overwrite non-regular file: %s" % display_path)
+        if (st.st_dev, st.st_ino) in forbidden_ids:
+            raise SnapshotError("refusing to overwrite input file: %s" % display_path)
+    for inp in forbidden_inputs:
+        if inp and _same_path_or_file(display_path, inp):
+            raise SnapshotError("refusing to overwrite input file: %s" % display_path)
+
+
 def _check_output_path(path, forbidden_inputs=()):
     """Validate an output path: never overwrite input files, symlinks, devices, pipes, or dirs."""
     if not path or not str(path).strip():
@@ -594,51 +877,46 @@ def _check_output_path(path, forbidden_inputs=()):
         raise SnapshotError("output path must be a file, not a directory: %s" % path)
     abs_path = os.path.abspath(path)
     parent = os.path.dirname(abs_path)
-    if not os.path.isdir(parent):
+    base = os.path.basename(abs_path)
+    if not base:
+        raise SnapshotError("output path must be a file, not a directory: %s" % path)
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        parent_fd = os.open(parent, dir_flags)
+    except OSError:
         raise SnapshotError("output directory does not exist: %s" % parent)
     try:
-        st = os.lstat(abs_path)
-    except FileNotFoundError:
-        st = None
-    except OSError as exc:
-        raise SnapshotError("cannot inspect output path %s: %s" % (path, _one_line(exc)))
-    if st is not None:
-        if stat.S_ISLNK(st.st_mode):
-            raise SnapshotError("refusing to write through symbolic link: %s" % path)
-        if stat.S_ISDIR(st.st_mode):
-            raise SnapshotError("refusing to overwrite directory: %s" % path)
-        if stat.S_ISFIFO(st.st_mode):
-            raise SnapshotError("refusing to overwrite pipe: %s" % path)
-        if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
-            raise SnapshotError("refusing to overwrite device: %s" % path)
-        if not stat.S_ISREG(st.st_mode):
-            raise SnapshotError("refusing to overwrite non-regular file: %s" % path)
-    for inp in forbidden_inputs:
-        if inp and _same_path_or_file(abs_path, inp):
-            raise SnapshotError("refusing to overwrite input file: %s" % path)
+        _check_output_name_at(parent_fd, base, abs_path, forbidden_inputs=forbidden_inputs)
+    finally:
+        os.close(parent_fd)
     return abs_path
 
 
-def write_file_atomic_0600(path, data_bytes, forbidden_inputs=()):
-    """Write data_bytes completely or not at all with mode 0600, refusing symlinks/devices/pipes/inputs."""
-    abs_path = _check_output_path(path, forbidden_inputs=forbidden_inputs)
-    parent = os.path.dirname(abs_path)
-    base = os.path.basename(abs_path)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    tmp_path = None
+def write_file_atomic_0600_at(dir_fd, filename, data_bytes, display_path=None, forbidden_inputs=(), forbidden_names=()):
+    """Write data_bytes atomically inside dir_fd with mode 0600, refusing symlinks/devices/pipes/inputs."""
+    shown = display_path if display_path is not None else filename
+    _check_output_name_at(
+        dir_fd,
+        filename,
+        shown,
+        forbidden_inputs=forbidden_inputs,
+        forbidden_names=forbidden_names,
+    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    tmp_name = None
     fd = None
     try:
         for _ in range(16):
             token = os.urandom(8).hex()
-            cand = os.path.join(parent, ".%s.tmp.%d.%s" % (base, os.getpid(), token))
+            cand = ".%s.tmp.%d.%s" % (filename, os.getpid(), token)
             try:
-                fd = os.open(cand, flags, 0o600)
-                tmp_path = cand
+                fd = os.open(cand, flags, 0o600, dir_fd=dir_fd)
+                tmp_name = cand
                 break
             except FileExistsError:
                 continue
         if fd is None:
-            raise SnapshotError("could not create temporary file in %s" % parent)
+            raise SnapshotError("could not create temporary file for %s" % shown)
         os.fchmod(fd, 0o600)
         view = memoryview(data_bytes)
         written = 0
@@ -650,25 +928,53 @@ def write_file_atomic_0600(path, data_bytes, forbidden_inputs=()):
         os.fsync(fd)
         os.close(fd)
         fd = None
-        # Re-check right before atomic replace so a symlink/pipe/device placed at FILE is refused.
-        _check_output_path(abs_path, forbidden_inputs=forbidden_inputs)
-        os.replace(tmp_path, abs_path)
-        tmp_path = None
+        # Re-check right before atomic replace so a symlink/pipe/device placed at filename is refused.
+        _check_output_name_at(
+            dir_fd,
+            filename,
+            shown,
+            forbidden_inputs=forbidden_inputs,
+            forbidden_names=forbidden_names,
+        )
+        os.replace(tmp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        tmp_name = None
     except SnapshotError:
         raise
     except OSError as exc:
-        raise SnapshotError("could not write %s: %s" % (path, _one_line(exc)))
+        raise SnapshotError("could not write %s: %s" % (shown, _one_line(exc)))
     finally:
         if fd is not None:
             try:
                 os.close(fd)
             except OSError:
                 pass
-        if tmp_path is not None:
+        if tmp_name is not None:
             try:
-                os.unlink(tmp_path)
+                os.unlink(tmp_name, dir_fd=dir_fd)
             except OSError:
                 pass
+
+
+def write_file_atomic_0600(path, data_bytes, forbidden_inputs=()):
+    """Write data_bytes completely or not at all with mode 0600, refusing symlinks/devices/pipes/inputs."""
+    abs_path = _check_output_path(path, forbidden_inputs=forbidden_inputs)
+    parent = os.path.dirname(abs_path)
+    base = os.path.basename(abs_path)
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        parent_fd = os.open(parent, dir_flags)
+    except OSError:
+        raise SnapshotError("output directory does not exist: %s" % parent)
+    try:
+        write_file_atomic_0600_at(
+            parent_fd,
+            base,
+            data_bytes,
+            display_path=abs_path,
+            forbidden_inputs=forbidden_inputs,
+        )
+    finally:
+        os.close(parent_fd)
 
 
 def _reject_json_constant(token):
@@ -713,21 +1019,36 @@ def _validate_topic_item(tname, key, val, label, path):
         )
 
 
-def load_snapshot(path, label):
-    """Load and strictly validate a schema-1 snapshot file."""
+def load_snapshot(path, label, dir_fd=None, display_path=None):
+    """Load and strictly validate a schema-1 snapshot file (optionally through dir_fd)."""
+    shown = display_path if display_path is not None else path
+    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    if dir_fd is not None:
+        open_flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = None
     try:
-        st = os.stat(path)
+        fd = os.open(path, open_flags, dir_fd=dir_fd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SnapshotError("%s snapshot %s is not a regular file" % (label, shown))
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw_bytes = fh.read()
+    except SnapshotError:
+        raise
     except OSError as exc:
-        raise SnapshotError("cannot read %s snapshot %s: %s" % (label, path, _one_line(exc)))
-    if not stat.S_ISREG(st.st_mode):
-        raise SnapshotError("%s snapshot %s is not a regular file" % (label, path))
+        raise SnapshotError("cannot read %s snapshot %s: %s" % (label, shown, _one_line(exc)))
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            raw = fh.read()
-    except OSError as exc:
-        raise SnapshotError("cannot read %s snapshot %s: %s" % (label, path, _one_line(exc)))
+        raw = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise SnapshotError("%s snapshot %s is not valid UTF-8: %s" % (label, path, _one_line(exc)))
+        raise SnapshotError("%s snapshot %s is not valid UTF-8: %s" % (label, shown, _one_line(exc)))
+    path = shown
     try:
         data = json.loads(raw, parse_constant=_reject_json_constant)
     except ValueError as exc:
@@ -799,6 +1120,111 @@ def _side_reason(side_label, topic_data):
     return "%s in %s" % (status, side_label)
 
 
+def _unit_file_state(items, unit):
+    st = items.get("enabled:" + unit)
+    if st is not None:
+        return st
+    if "@" in unit:
+        tmpl = unit.split("@", 1)[0] + "@.service"
+        return items.get("enabled:" + tmpl)
+    return None
+
+
+def _is_svc_failed(val):
+    return isinstance(val, str) and (val == "failed" or val.startswith("failed/"))
+
+
+def _is_svc_active(val):
+    return isinstance(val, str) and (val == "active" or val.startswith("active/"))
+
+
+def _is_svc_inactive_or_missing(val):
+    return val is None or val == "inactive/dead" or (isinstance(val, str) and val.startswith("inactive/"))
+
+
+def _service_diff_kind(row):
+    key = row["key"]
+    before = row["before"]
+    after = row["after"]
+    if key.startswith("running:"):
+        if _is_svc_failed(after):
+            return "failed"
+        if after == "stopped":
+            return "stopped"
+        if _is_svc_active(after) and not _is_svc_active(before):
+            return "started"
+        return "other"
+    if key.startswith("enabled:"):
+        states = set(s for s in (before, after) if isinstance(s, str))
+        if states & _ENABLED_DISABLED_STATES:
+            return "enabled/disabled"
+        return "other"
+    return "other"
+
+
+def _compare_services(b_items, a_items):
+    svc_diffs = []
+    for key in sorted(set(b_items.keys()) | set(a_items.keys())):
+        if key.startswith("enabled:"):
+            unit = key[len("enabled:"):]
+            if _is_ephemeral_service(unit):
+                continue
+            in_b = key in b_items
+            in_a = key in a_items
+            if not in_b and in_a:
+                svc_diffs.append({"topic": "services", "key": key, "change": "new", "before": None, "after": a_items[key]})
+            elif in_b and not in_a:
+                svc_diffs.append({"topic": "services", "key": key, "change": "gone", "before": b_items[key], "after": None})
+            elif b_items[key] != a_items[key]:
+                svc_diffs.append({"topic": "services", "key": key, "change": "changed", "before": b_items[key], "after": a_items[key]})
+            continue
+
+        if key.startswith("running:"):
+            unit = key[len("running:"):]
+            if _is_ephemeral_service(unit):
+                continue
+            b_val = b_items.get(key)
+            a_val = a_items.get(key)
+            b_uf = _unit_file_state(b_items, unit)
+            a_uf = _unit_file_state(a_items, unit)
+            uf_states = set(s for s in (b_uf, a_uf) if s is not None)
+            is_static = (uf_states == {"static"})
+            if is_static and not _is_svc_failed(b_val) and not _is_svc_failed(a_val):
+                continue
+            if _is_svc_inactive_or_missing(b_val) and _is_svc_inactive_or_missing(a_val):
+                continue
+            if _is_svc_active(b_val) and _is_svc_inactive_or_missing(a_val):
+                svc_diffs.append({
+                    "topic": "services",
+                    "key": key,
+                    "change": "changed",
+                    "before": b_val,
+                    "after": "stopped",
+                })
+                continue
+            if b_val == a_val:
+                continue
+            if b_val is None:
+                svc_diffs.append({"topic": "services", "key": key, "change": "new", "before": None, "after": a_val})
+            elif a_val is None:
+                svc_diffs.append({"topic": "services", "key": key, "change": "changed", "before": b_val, "after": "inactive/dead"})
+            else:
+                svc_diffs.append({"topic": "services", "key": key, "change": "changed", "before": b_val, "after": a_val})
+            continue
+
+        in_b = key in b_items
+        in_a = key in a_items
+        if not in_b and in_a:
+            svc_diffs.append({"topic": "services", "key": key, "change": "new", "before": None, "after": a_items[key]})
+        elif in_b and not in_a:
+            svc_diffs.append({"topic": "services", "key": key, "change": "gone", "before": b_items[key], "after": None})
+        elif b_items[key] != a_items[key]:
+            svc_diffs.append({"topic": "services", "key": key, "change": "changed", "before": b_items[key], "after": a_items[key]})
+
+    svc_diffs.sort(key=lambda row: (_SERVICE_KIND_RANK[_service_diff_kind(row)], row["key"]))
+    return svc_diffs
+
+
 def compare_snapshots(before, after, other_host=False):
     """Compare two validated snapshots in COMPARE_TOPICS order.
 
@@ -839,6 +1265,9 @@ def compare_snapshots(before, after, other_host=False):
         compared_topics.append(topic)
         b_items = bt["items"]
         a_items = at["items"]
+        if topic == "services":
+            differences.extend(_compare_services(b_items, a_items))
+            continue
         for key in sorted(set(b_items.keys()) | set(a_items.keys())):
             in_b = key in b_items
             in_a = key in a_items
@@ -911,6 +1340,41 @@ def _csv_value(val):
     return text
 
 
+def _parse_utc_timestamp(ts):
+    return datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+
+
+def _format_before_age_lines(before_taken, after_taken):
+    """Describe which Before timestamp was used in words and warn if older than 7 days."""
+    b_dt = _parse_utc_timestamp(before_taken)
+    a_dt = _parse_utc_timestamp(after_taken)
+    delta_secs = int((a_dt - b_dt).total_seconds())
+    stamp_words = b_dt.strftime("%Y-%m-%d %H:%M UTC")
+    if delta_secs < 0:
+        age_words = "timestamp after After"
+    elif delta_secs < 60:
+        age_words = "just now"
+    elif delta_secs < 3600:
+        mins = delta_secs // 60
+        age_words = "1 minute ago" if mins == 1 else "%d minutes ago" % mins
+    elif delta_secs < 86400:
+        hours = delta_secs // 3600
+        age_words = "1 hour ago" if hours == 1 else "%d hours ago" % hours
+    else:
+        days = delta_secs // 86400
+        age_words = "1 day ago" if days == 1 else "%d days ago" % days
+    out = ["Before: %s (%s)" % (stamp_words, age_words)]
+    if delta_secs > 7 * 86400:
+        out.append("This Before is old. Was Before run for this change?")
+    return out
+
+
+def _truncate_entry(line, limit=_MAX_ENTRY_CHARS):
+    if len(line) <= limit:
+        return line
+    return line[:limit - 3] + "..."
+
+
 def format_compare_lines(before, after, result, max_per_topic=0):
     """Render plain-word comparison lines, safe against control characters.
 
@@ -926,6 +1390,7 @@ def format_compare_lines(before, after, result, max_per_topic=0):
         lines.append("Host: %s (%s -> %s)" % (b_host, b_taken, a_taken))
     else:
         lines.append("Hosts: %s (%s) -> %s (%s)" % (b_host, b_taken, a_host, a_taken))
+    lines.extend(_format_before_age_lines(before["taken"], after["taken"]))
 
     diffs = result["differences"]
     not_compared = result["not_compared"]
@@ -951,16 +1416,27 @@ def format_compare_lines(before, after, result, max_per_topic=0):
                 chg = row["change"]
                 key = _safe_text(row["key"])
                 if chg == "new":
-                    lines.append("  new     %s: %s" % (key, _safe_text(_format_value(row["after"]))))
+                    entry = "  new     %s: %s" % (key, _safe_text(_format_value(row["after"])))
                 elif chg == "gone":
-                    lines.append("  gone    %s: %s" % (key, _safe_text(_format_value(row["before"]))))
+                    entry = "  gone    %s: %s" % (key, _safe_text(_format_value(row["before"])))
                 else:
-                    lines.append(
-                        "  changed %s: %s -> %s"
-                        % (key, _safe_text(_format_value(row["before"])), _safe_text(_format_value(row["after"])))
+                    entry = "  changed %s: %s -> %s" % (
+                        key,
+                        _safe_text(_format_value(row["before"])),
+                        _safe_text(_format_value(row["after"])),
                     )
+                lines.append(_truncate_entry(entry))
             if max_per_topic > 0 and len(rows) > max_per_topic:
-                lines.append("  and %d more" % (len(rows) - max_per_topic))
+                hidden = rows[max_per_topic:]
+                if topic == "services":
+                    counts = {}
+                    for row in hidden:
+                        kind = _service_diff_kind(row)
+                        counts[kind] = counts.get(kind, 0) + 1
+                    parts = ["%d %s" % (counts[k], k) for k in _SERVICE_KIND_ORDER if k in counts]
+                    lines.append("  and %d more (%s)" % (len(hidden), ", ".join(parts)))
+                else:
+                    lines.append("  and %d more" % len(hidden))
 
         n_new = sum(1 for r in diffs if r["change"] == "new")
         n_gone = sum(1 for r in diffs if r["change"] == "gone")
@@ -1036,95 +1512,147 @@ def _validate_snapshot_dir_string(raw_dir):
     return cleaned
 
 
-def _path_prefixes(abs_path):
-    """Yield every non-root prefix from '/' down to abs_path."""
-    parts = [p for p in abs_path.split("/") if p]
-    cur = ""
-    for part in parts:
-        cur = cur + "/" + part
-        yield cur
-
-
-def _check_no_symlinks_in_dir_path(target_dir):
-    """Refuse if any existing component of target_dir is a symbolic link or non-directory."""
-    for prefix in _path_prefixes(target_dir):
+def _classify_dir_open_error(parent_fd, part, full_path, exc):
+    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
         try:
-            st = os.lstat(prefix)
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            raise SnapshotError("cannot inspect snapshot path %s: %s" % (prefix, _one_line(exc)))
-        if stat.S_ISLNK(st.st_mode):
-            raise SnapshotError("refusing snapshot path with symbolic link: %s" % prefix)
-        if not stat.S_ISDIR(st.st_mode):
-            raise SnapshotError("refusing snapshot path (not a directory): %s" % prefix)
-
-
-def _ensure_snapshot_dir(target_dir):
-    """Create missing directories along target_dir without ever changing an existing dir's mode."""
-    _check_no_symlinks_in_dir_path(target_dir)
-    for prefix in _path_prefixes(target_dir):
-        try:
-            st = os.lstat(prefix)
+            st = os.stat(part, dir_fd=parent_fd, follow_symlinks=False)
             if stat.S_ISLNK(st.st_mode):
-                raise SnapshotError("refusing snapshot path with symbolic link: %s" % prefix)
+                return SnapshotError("refusing snapshot path with symbolic link: %s" % full_path)
             if not stat.S_ISDIR(st.st_mode):
-                raise SnapshotError("refusing snapshot path (not a directory): %s" % prefix)
-            continue
-        except FileNotFoundError:
+                return SnapshotError("refusing snapshot path (not a directory): %s" % full_path)
+        except OSError:
             pass
-        except OSError as exc:
-            raise SnapshotError("cannot inspect snapshot path %s: %s" % (prefix, _one_line(exc)))
-
-        is_ours = prefix.startswith(BASE_SNAPSHOT_DIR + "/")
-        if not is_ours and prefix != BASE_SNAPSHOT_DIR:
-            raise SnapshotError("parent directory does not exist: %s" % prefix)
-        mode = 0o700 if is_ours else 0o755
-        old_umask = os.umask(0o077 if is_ours else 0o022)
-        try:
-            os.mkdir(prefix, mode)
-        except FileExistsError:
-            st = os.lstat(prefix)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-                raise SnapshotError("refusing snapshot path: %s" % prefix)
-        except OSError as exc:
-            raise SnapshotError("cannot create directory %s: %s" % (prefix, _one_line(exc)))
-        finally:
-            os.umask(old_umask)
+        if exc.errno == errno.ELOOP:
+            return SnapshotError("refusing snapshot path with symbolic link: %s" % full_path)
+    return SnapshotError("cannot inspect snapshot path %s: %s" % (full_path, _one_line(exc)))
 
 
-def _list_before_snapshots(snap_dir):
-    """Return regular before-*.json snapshot paths sorted oldest to newest."""
+def _check_dir_fd_ownership_and_mode(dir_fd, full_path, expected_uid):
+    st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise SnapshotError("refusing snapshot path (not a directory): %s" % full_path)
+    if st.st_uid != expected_uid:
+        if expected_uid == 0:
+            raise SnapshotError(
+                "refusing snapshot directory %s: must be owned by root (found uid %d)"
+                % (full_path, st.st_uid)
+            )
+        raise SnapshotError(
+            "refusing snapshot directory %s: must be owned by uid %d (found uid %d)"
+            % (full_path, expected_uid, st.st_uid)
+        )
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise SnapshotError(
+            "refusing snapshot directory %s: writable by group or others (mode %04o)"
+            % (full_path, stat.S_IMODE(st.st_mode))
+        )
+
+
+def _open_snapshot_dir(target_dir, create=False, expected_uid=None):
+    """Walk target_dir through directory FDs without following links.
+
+    Validates every existing parent at or below BASE_SNAPSHOT_DIR (including
+    BASE_SNAPSHOT_DIR and target_dir itself): owned by root (or running user
+    in non-root tests), not writable by group or others, and no symlinks.
+    Returns an open directory FD to target_dir, or None when create=False and
+    target_dir (or a parent at/below BASE_SNAPSHOT_DIR) does not exist yet.
+    """
+    if expected_uid is None:
+        expected_uid = os.geteuid()
+    base_parts = [p for p in BASE_SNAPSHOT_DIR.split("/") if p]
+    all_parts = [p for p in target_dir.split("/") if p]
+    if len(all_parts) <= len(base_parts) or all_parts[:len(base_parts)] != base_parts:
+        raise SnapshotError("refusing snapshot directory %r: must be below %s/" % (target_dir, BASE_SNAPSHOT_DIR))
+    base_idx = len(base_parts) - 1
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    root_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    cur_fd = None
     try:
-        entries = os.listdir(snap_dir)
-    except FileNotFoundError:
-        return []
+        cur_fd = os.open("/", root_flags)
+        for idx, part in enumerate(all_parts):
+            cur_path = "/" + "/".join(all_parts[:idx + 1])
+            strict = (idx >= base_idx)
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except OSError as exc:
+                if exc.errno == errno.ENOENT:
+                    if not create:
+                        return None
+                    if idx < base_idx:
+                        raise SnapshotError("parent directory does not exist: %s" % cur_path)
+                    is_ours = (idx > base_idx)
+                    mode = 0o700 if is_ours else 0o755
+                    old_umask = os.umask(0o077 if is_ours else 0o022)
+                    try:
+                        os.mkdir(part, mode, dir_fd=cur_fd)
+                    except FileExistsError:
+                        pass
+                    except OSError as mk_exc:
+                        raise SnapshotError("cannot create directory %s: %s" % (cur_path, _one_line(mk_exc)))
+                    finally:
+                        os.umask(old_umask)
+                    try:
+                        next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                    except OSError as reopen_exc:
+                        raise _classify_dir_open_error(cur_fd, part, cur_path, reopen_exc)
+                else:
+                    raise _classify_dir_open_error(cur_fd, part, cur_path, exc)
+            os.close(cur_fd)
+            cur_fd = next_fd
+            if strict:
+                _check_dir_fd_ownership_and_mode(cur_fd, cur_path, expected_uid)
+        result_fd = cur_fd
+        cur_fd = None
+        return result_fd
+    finally:
+        if cur_fd is not None:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+
+
+def _list_before_snapshots_fd(dir_fd):
+    """Return regular before-*.json filenames inside dir_fd sorted oldest to newest."""
+    try:
+        os.lseek(dir_fd, 0, os.SEEK_SET)
+    except OSError:
+        pass
+    try:
+        entries = os.listdir(dir_fd)
     except OSError as exc:
-        raise SnapshotError("cannot list snapshot directory %s: %s" % (snap_dir, _one_line(exc)))
+        raise SnapshotError("cannot list snapshot directory: %s" % _one_line(exc))
     found = []
     for name in entries:
         if not (name.startswith("before-") and name.endswith(".json")):
             continue
-        full = os.path.join(snap_dir, name)
         try:
-            st = os.lstat(full)
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         except OSError:
             continue
         if not stat.S_ISREG(st.st_mode):
             continue
-        found.append((st.st_mtime_ns, name, full))
+        found.append((st.st_mtime_ns, name))
     found.sort(key=lambda item: (item[0], item[1]))
-    return [item[2] for item in found]
+    return [item[1] for item in found]
 
 
-def _unique_stamp(snap_dir, prefixes):
+def _unique_stamp_fd(dir_fd, prefixes):
     base = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S-%fZ")
     cand = base
     idx = 0
     while True:
         clash = False
         for pfx, ext in prefixes:
-            if os.path.lexists(os.path.join(snap_dir, "%s%s%s" % (pfx, cand, ext))):
+            name = "%s%s%s" % (pfx, cand, ext)
+            try:
+                os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                clash = True
+                break
+            except FileNotFoundError:
+                pass
+            except OSError:
                 clash = True
                 break
         if not clash:
@@ -1138,92 +1666,127 @@ def run_job(step, snap_dir, timeout, host_label, check=False, root="/", max_per_
     if step not in ("before", "after"):
         raise SnapshotError("before_after_step must be 'before' or 'after' (got %r)" % step)
     clean_dir = _validate_snapshot_dir_string(snap_dir)
-    _check_no_symlinks_in_dir_path(clean_dir)
 
-    label = _safe_text(host_label or get_host_name(root=root))
-    safe_dir = _safe_text(clean_dir)
-    before_files = _list_before_snapshots(clean_dir)
-    newest_before = before_files[-1] if before_files else None
+    dir_fd = None
+    try:
+        dir_fd = _open_snapshot_dir(clean_dir, create=False)
+        before_names = _list_before_snapshots_fd(dir_fd) if dir_fd is not None else []
+        newest_name = before_names[-1] if before_names else None
+        newest_before = os.path.join(clean_dir, newest_name) if newest_name else None
 
-    if step == "after" and newest_before is None:
-        return False, [
-            "%s: No Before snapshot found in %s. Nothing written; run with before_after_step=before first."
-            % (label, safe_dir)
-        ]
+        label = _safe_text(host_label or get_host_name(root=root))
+        safe_dir = _safe_text(clean_dir)
 
-    if check:
-        if step == "before":
+        if step == "after" and newest_name is None:
             return False, [
-                "%s (check mode): would save a Before snapshot in %s (%d existing Before snapshot(s) kept). Nothing written."
-                % (label, safe_dir, len(before_files))
+                "%s: No Before snapshot found in %s. Nothing written; run with before_after_step=before first."
+                % (label, safe_dir)
             ]
-        return False, [
-            "%s (check mode): would save an After snapshot in %s and compare with %s. Nothing written."
-            % (label, safe_dir, _safe_text(newest_before))
-        ]
 
-    if step == "before":
-        _ensure_snapshot_dir(clean_dir)
-        stamp = _unique_stamp(clean_dir, (("before-", ".json"),))
-        out_path = os.path.join(clean_dir, "before-%s.json" % stamp)
-        snap = take_snapshot(root=root, timeout=timeout)
-        payload = (json.dumps(snap, indent=2, sort_keys=False) + "\n").encode("utf-8")
-        write_file_atomic_0600(out_path, payload, forbidden_inputs=_take_input_paths(root))
-        lines = [
-            "%s: Before snapshot saved to %s (%d Before snapshot(s) in %s)."
-            % (label, _safe_text(out_path), len(before_files) + 1, safe_dir)
-        ]
-        parts = [
-            "%s=%s (%d)" % (t, snap["topics"][t]["status"], len(snap["topics"][t]["items"]))
-            for t in COMPARE_TOPICS
-        ]
-        lines.append("Topics: " + ", ".join(parts))
-        for t in COMPARE_TOPICS:
-            t_notes = snap["topics"][t]["notes"]
-            if t_notes:
-                lines.append("Note - %s: %s" % (t, "; ".join(_safe_text(n) for n in t_notes)))
+        if check:
+            if step == "before":
+                return False, [
+                    "%s (check mode): would save a Before snapshot in %s (%d existing Before snapshot(s) kept). Nothing written."
+                    % (label, safe_dir, len(before_names))
+                ]
+            return False, [
+                "%s (check mode): would save an After snapshot in %s and compare with %s. Nothing written."
+                % (label, safe_dir, _safe_text(newest_before))
+            ]
+
+        if step == "before":
+            if dir_fd is None:
+                dir_fd = _open_snapshot_dir(clean_dir, create=True)
+            snap = take_snapshot(root=root, timeout=timeout)
+            stamp = _unique_stamp_fd(dir_fd, (("before-", ".json"),))
+            out_name = "before-%s.json" % stamp
+            out_path = os.path.join(clean_dir, out_name)
+            payload = (json.dumps(snap, indent=2, sort_keys=False) + "\n").encode("utf-8")
+            write_file_atomic_0600_at(
+                dir_fd,
+                out_name,
+                payload,
+                display_path=out_path,
+                forbidden_inputs=_take_input_paths(root),
+            )
+            lines = [
+                "%s: Before snapshot saved to %s (%d Before snapshot(s) in %s)."
+                % (label, _safe_text(out_path), len(before_names) + 1, safe_dir)
+            ]
+            parts = [
+                "%s=%s (%d)" % (t, snap["topics"][t]["status"], len(snap["topics"][t]["items"]))
+                for t in COMPARE_TOPICS
+            ]
+            lines.append("Topics: " + ", ".join(parts))
+            for t in COMPARE_TOPICS:
+                t_notes = snap["topics"][t]["notes"]
+                if t_notes:
+                    lines.append("Note - %s: %s" % (t, "; ".join(_safe_text(n) for n in t_notes)))
+            return True, lines
+
+        # step == "after" and newest_name exists (dir_fd is already open and verified)
+        before_snap = load_snapshot(newest_name, "before", dir_fd=dir_fd, display_path=newest_before)
+        after_snap = take_snapshot(root=root, timeout=timeout)
+        result = compare_snapshots(before_snap, after_snap, other_host=True)
+
+        stamp = _unique_stamp_fd(dir_fd, (("after-", ".json"), ("compare-", ".json"), ("compare-", ".csv")))
+        after_name = "after-%s.json" % stamp
+        json_name = "compare-%s.json" % stamp
+        csv_name = "compare-%s.csv" % stamp
+        after_path = os.path.join(clean_dir, after_name)
+        json_path = os.path.join(clean_dir, json_name)
+        csv_path = os.path.join(clean_dir, csv_name)
+
+        forbidden = [newest_before] + list(_take_input_paths(root))
+        write_file_atomic_0600_at(
+            dir_fd,
+            after_name,
+            (json.dumps(after_snap, indent=2, sort_keys=False) + "\n").encode("utf-8"),
+            display_path=after_path,
+            forbidden_inputs=forbidden,
+            forbidden_names=(newest_name,),
+        )
+        json_doc = {
+            "differences": result["differences"],
+            "not_compared": result["not_compared"],
+        }
+        write_file_atomic_0600_at(
+            dir_fd,
+            json_name,
+            (json.dumps(json_doc, indent=2, sort_keys=False) + "\n").encode("utf-8"),
+            display_path=json_path,
+            forbidden_inputs=forbidden + [after_path],
+            forbidden_names=(newest_name, after_name),
+        )
+        write_file_atomic_0600_at(
+            dir_fd,
+            csv_name,
+            render_csv_bytes(result),
+            display_path=csv_path,
+            forbidden_inputs=forbidden + [after_path, json_path],
+            forbidden_names=(newest_name, after_name, json_name),
+        )
+
+        lines = []
+        if before_snap["host"] != after_snap["host"]:
+            lines.append(
+                "Host name changed: %s -> %s"
+                % (_safe_text(before_snap["host"]), _safe_text(after_snap["host"]))
+            )
+        lines.append(
+            "%s: After snapshot saved to %s (compared with %s)."
+            % (label, _safe_text(after_path), _safe_text(newest_before))
+        )
+        lines.extend(format_compare_lines(before_snap, after_snap, result, max_per_topic=max_per_topic))
+        lines.append("Full result (JSON): %s" % _safe_text(json_path))
+        lines.append("Full result (CSV): %s" % _safe_text(csv_path))
         return True, lines
-
-    # step == "after" and newest_before exists
-    before_snap = load_snapshot(newest_before, "before")
-    after_snap = take_snapshot(root=root, timeout=timeout)
-    result = compare_snapshots(before_snap, after_snap, other_host=False)
-
-    _ensure_snapshot_dir(clean_dir)
-    stamp = _unique_stamp(clean_dir, (("after-", ".json"), ("compare-", ".json"), ("compare-", ".csv")))
-    after_path = os.path.join(clean_dir, "after-%s.json" % stamp)
-    json_path = os.path.join(clean_dir, "compare-%s.json" % stamp)
-    csv_path = os.path.join(clean_dir, "compare-%s.csv" % stamp)
-
-    forbidden = [newest_before] + list(_take_input_paths(root))
-    write_file_atomic_0600(
-        after_path,
-        (json.dumps(after_snap, indent=2, sort_keys=False) + "\n").encode("utf-8"),
-        forbidden_inputs=forbidden,
-    )
-    json_doc = {
-        "differences": result["differences"],
-        "not_compared": result["not_compared"],
-    }
-    write_file_atomic_0600(
-        json_path,
-        (json.dumps(json_doc, indent=2, sort_keys=False) + "\n").encode("utf-8"),
-        forbidden_inputs=forbidden + [after_path],
-    )
-    write_file_atomic_0600(
-        csv_path,
-        render_csv_bytes(result),
-        forbidden_inputs=forbidden + [after_path, json_path],
-    )
-
-    lines = [
-        "%s: After snapshot saved to %s (compared with %s)."
-        % (label, _safe_text(after_path), _safe_text(newest_before))
-    ]
-    lines.extend(format_compare_lines(before_snap, after_snap, result, max_per_topic=max_per_topic))
-    lines.append("Full result (JSON): %s" % _safe_text(json_path))
-    lines.append("Full result (CSV): %s" % _safe_text(csv_path))
-    return True, lines
+    finally:
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
 
 
 def _take_input_paths(root):
@@ -1231,7 +1794,9 @@ def _take_input_paths(root):
         os.path.join(root, "etc", "hostname"),
         os.path.join(root, "etc", "passwd"),
         os.path.join(root, "etc", "group"),
+        os.path.join(root, "proc", "self", "mountinfo"),
         os.path.join(root, "proc", "self", "mounts"),
+        os.path.join(root, "proc", "sys", "net", "ipv4", "ip_local_port_range"),
     )
 
 
