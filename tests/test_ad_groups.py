@@ -219,6 +219,11 @@ class CardLookup1353(unittest.TestCase):
         for urls, counts in (([url + "OU=Hidden," + BASE], False),
                              ([url + "dc%3DdomainDnsZones%2C" + BASE.lower() + "??base"], True),
                              ([url + "DC=ForestDnsZones," + forest, url + "CN=Configuration," + forest], True),
+                             # asked over LDAPS, a DC (Samba does) names them ldaps://
+                             (["ldaps://corp.example.mil/DC=DomainDnsZones," + BASE], True),
+                             (["ldaps://corp.example.mil/OU=Hidden," + BASE], False),
+                             (["ldapss://corp.example.mil/DC=DomainDnsZones," + BASE], False),
+                             (["http://corp.example.mil/DC=DomainDnsZones," + BASE], False),
                              ([url + "CN=Configuration," + BASE], False),
                              ([url + "DC=DomainDnsZones," + BASE + "??invalid"], False),
                              ([url + "DC=DomainDnsZones," + BASE, url + "OU=Hidden," + BASE], False),

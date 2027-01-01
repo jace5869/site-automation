@@ -310,8 +310,9 @@ def _dn_norm(dn):
 
 
 # LDAP URL with an optional server, a DN, and only empty search fields or the default base scope.
+# ldaps:// too: a DC asked over LDAPS may name its own partitions that way. The URL is only recognised, never followed.
 _PARTITION_URL = re.compile(
-    r"ldap://(?:(?:[a-z0-9._~-]+|\[(?P<ipv6>[0-9a-f:.]+)\])(?::(?P<port>[0-9]+))?)?/"
+    r"ldaps?://(?:(?:[a-z0-9._~-]+|\[(?P<ipv6>[0-9a-f:.]+)\])(?::(?P<port>[0-9]+))?)?/"
     r"(?P<dn>(?:[a-z0-9._~!$&'()*+,;=:@-]|%[0-9a-f]{2})+)"
     r"(?:\?{1,4}|\?\?base\?{0,2})?", re.IGNORECASE | re.ASCII)
 
