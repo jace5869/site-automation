@@ -197,7 +197,8 @@ if ($onWindows -and ((& whoami.exe /groups) -match 'S-1-16-12288')) {
     $f = Scan @{ evaluate = ''; search = @($drives); save = $false }
     Check '... the Users may read and run it (not a change): run' ($f -and $f.scanned -and $f.evaluate -eq $hitScript) @($f, $icl)
     $icl = @(& icacls.exe $hit /grant '*S-1-5-32-545:(OI)(CI)M' /C 2>&1 | ForEach-Object { [string]$_ })
-    $f = Scan @{ evaluate = ''; search = @($drives); save = $false }
+    # 1.148.4 repairs unsafe permissions by default. Exercise refusal with the real ACL left in place.
+    $f = Scan @{ evaluate = ''; search = @($drives); save = $false; fix_acl = $false }
     Check 'found where the Users may change it (real permissions): not run, names them' ($f -and -not $f.scanned -and $f.why -match 'not run as SYSTEM' -and $f.why -match 'BU' -and $f.why.Contains($hitScript)) @($f, $icl)
     # put back as it was (inherited from the temporary folder again) before the next checks run the same script
     $icl = @(& icacls.exe $hit /remove:g '*S-1-5-32-545' /C 2>&1 | ForEach-Object { [string]$_ })
@@ -325,7 +326,7 @@ if ($admin) {
     $f = Scan @{ evaluate = ''; search = @($pd); run_as = 'task'; save = $false }
     Check 'found in a folder only SYSTEM and the Administrators can change (real permissions): run as SYSTEM' ($f -and $f.scanned -and $f.found_by -match 'search') $f
     & icacls.exe (Join-Path $pd 'Evaluate-STIG') /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-    $f = Scan @{ evaluate = ''; search = @($pd); run_as = 'task'; save = $false }
+    $f = Scan @{ evaluate = ''; search = @($pd); run_as = 'task'; save = $false; fix_acl = $false }
     Check 'the same folder once the Users may change it (real permissions): not run' ($f -and -not $f.scanned -and $f.why -match 'not run as SYSTEM' -and $f.why -match 'BU') $f
     Remove-Item -LiteralPath $pd -Recurse -Force -ErrorAction SilentlyContinue
 }

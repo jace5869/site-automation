@@ -746,7 +746,22 @@ jobs:
         env:
           VMWARE_COLLECTIONS: /home/runner/.ansible/collections
         run: |
-          bash tests/vmware/run_vmware_test.sh
+          # The CSR ledger and delivery folders must share a disk mount across playbook runs.
+          certs=$(mktemp -d "$HOME/vcsim-certs.XXXXXXXX")
+          cleanup_certs() {
+            if mountpoint -q "$certs/store"; then
+              sudo umount "$certs/store" || exit 1
+            fi
+            rm -f "$certs/disk.img"
+            rmdir "$certs/store" "$certs"
+          }
+          mkdir "$certs/store"
+          trap cleanup_certs EXIT
+          truncate -s 64M "$certs/disk.img"
+          mkfs.ext4 -q -F "$certs/disk.img"
+          sudo mount -o loop,nodev,nosuid,noexec "$certs/disk.img" "$certs/store"
+          sudo chown "$(id -u):$(id -g)" "$certs/store"
+          VMWARE_TEST_CERT_ROOT="$certs/store" bash tests/vmware/run_vmware_test.sh
           VCSIM_PORT=18959 bash tests/ops_actions/run_ops_actions_test.sh
       - name: Patch hosts with the VMware snapshot before patching - UBI 9 containers patched with dnf, their VMs in vcsim (ansible-core ${{ matrix.core }})
         if: matrix.part == 2

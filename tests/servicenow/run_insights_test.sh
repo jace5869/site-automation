@@ -273,7 +273,10 @@ check "  ... a BLUE page links BLUE pages" "$t5/sitea/latest-blue.html" 'href=".
 "$py" - "$t5" <<'PYJ' && echo "ok   -   ... the rollup: each site adds up to All, BLUE and non-BLUE to the whole (a ticket once at every level)" || { echo "FAIL - the rollup"; fails=$((fails + 1)); }
 import re, sys
 def inc(f):
-    return int(re.search(r'<span class="eyebrow">Tickets</span><span class="v">([\d,]+)', open(sys.argv[1] + "/" + f).read()).group(1).replace(",", ""))
+    page = open(sys.argv[1] + "/" + f).read()
+    opened = re.search(r'data-pp="opened"><span class="eyebrow">Incidents and requests opened</span><span class="v">([\d,]+)', page)
+    assert opened, "missing opening count on " + f
+    return int(opened.group(1).replace(",", ""))
 assert inc("latest.html") == inc("sitea/latest.html") + inc("siteb/latest.html") + inc("unknown/latest.html")
 assert inc("sitea/latest.html") == inc("sitea/j6-staff-division/latest.html") + inc("sitea/site-direct/latest.html")
 assert inc("latest.html") == inc("latest-blue.html") + inc("latest-non-blue.html")
@@ -353,7 +356,9 @@ run "task_sla refused: the targets in business hours (a response from the metric
       \"servicenow_insights_sla_targets\": {\"incident\": {\"1\": {\"response\": 0.25, \"resolution\": 4}, \"2\": {\"response\": 0.5, \"resolution\": 9}, \"3\": {\"response\": 4, \"resolution\": 27}, \"4\": {\"response\": 9, \"resolution\": 45}, \"5\": \"none\"}}}" \
     'task_sla not read' 'the itil role has it' 'asmt_metric_result (the incident surveys)'
 check "  ... the page: the targets, business hours, Response met measured, no SLA at risk list" "$work/site8/servicenow-ticket-insights/latest.html" \
-    'Response target' 'Resolution target' 'Mon-Fri 07:30-16:30' 'from opened to first assigned to a person' 'no running SLA read (task_sla)' '!id="satisfaction"'
+    'Response target' 'Resolution target' 'Mon-Fri 07:30-16:30' 'from opened to first assigned to a person' \
+    '<span class="eyebrow">SLA at risk now</span><span class="v">-</span><span class="d">not measured: running SLAs (task_sla) not read</span>' \
+    '<td colspan="7" class="empty">not measured: running SLAs (task_sla) not read</td>' '!id="satisfaction"'
 grep -q 'definition.name=Assigned to' "$work/log.jsonl" && echo "ok   -   ... the metric Assigned to read" || { echo "FAIL - Assigned to not read"; fails=$((fails + 1)); }
 mock
 

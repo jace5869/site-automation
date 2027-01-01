@@ -25,6 +25,7 @@
 # Needs: podman or docker; a python with pyVmomi and the vSphere Automation SDK (pip install pyvmomi
 # vmware-vcenter; VMWARE_TEST_PYTHON=... to pick it); the vmware.vmware collection (installed into a
 # temporary folder from tests/vmware/requirements.yml unless VMWARE_COLLECTIONS points at one).
+# For CSR requests set VMWARE_TEST_CERT_ROOT to a writable persistent mount (or put TMPDIR on one).
 # vcsim is pinned to v0.52.0: newer images send a runtime.faultToleranceState newer pyVmomi cannot
 # read, older ones have no REST API (vm_info needs it).
 set -u
@@ -40,13 +41,17 @@ vc_pw="Vk7mRw2Tq"              # the vCenter password the jobs get (vcsim takes 
 name2="vcsim-site-test2-$$"      # a second vCenter (several vCenters, one report)
 name3="vcsim-site-test3-$$"      # a third: 2 datacenters (the health report)
 port2=$((port + 7))
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 1
+cert_work=""
 smtp_pid=""
 http_pid=""
 pick_pid=""
 cleanup() { "$engine" rm -f "$name" "$name2" "$name3" >/dev/null 2>&1; [ -n "$smtp_pid" ] && kill "$smtp_pid" 2>/dev/null; [ -n "$http_pid" ] && kill "$http_pid" 2>/dev/null
-            [ -n "$pick_pid" ] && kill "$pick_pid" 2>/dev/null; [ -n "${hz_pid:-}" ] && kill "$hz_pid" 2>/dev/null; rm -rf "$work"; }
+            [ -n "$pick_pid" ] && kill "$pick_pid" 2>/dev/null; [ -n "${hz_pid:-}" ] && kill "$hz_pid" 2>/dev/null
+            [ -z "$cert_work" ] || rm -rf "$cert_work"
+            rm -rf "$work"; }
 trap cleanup EXIT
+cert_work="$(mktemp -d "${VMWARE_TEST_CERT_ROOT:-$work}/vcsim.XXXXXXXX")" || exit 1
 fails=0
 
 "$py" -c 'import pyVmomi, vmware.vapi' 2>/dev/null || { echo "ABORT - $py has no pyVmomi / vSphere Automation SDK (pip install pyvmomi vmware-vcenter)"; exit 1; }
@@ -674,7 +679,8 @@ m = email.message_from_binary_file(open(sys.argv[1], "rb"), policy=email.policy.
 assert m["Subject"] == "[AAP] VM right-sizing: 1 too big", m["Subject"]        # 1.82.0: the head's subject, the VM count is in the body
 n = int(re.search(r"^VMs checked: (\d+)$", m.get_body(preferencelist=("plain",)).get_content(), re.M).group(1))
 html = [p for p in m.walk() if p.get_content_type() == "text/html"][0].get_content()
-assert "Too big" in html and "How the suggestions are worked out" in html and "16 → 8" in html, "the tables"
+for text in ("Too big", "How the suggestions are worked out", "16\u00a0→\u00a08"):
+    assert text in html, "missing from the tables: " + repr(text)
 att = [p for p in m.walk() if re.match(r"vm-right-sizing-report_\d{4}-\d{2}-\d{2}\.xlsx$", p.get_filename() or "")]
 assert len(att) == 1, [p.get_filename() for p in m.walk()]
 z = zipfile.ZipFile(io.BytesIO(att[0].get_content()))
@@ -2735,8 +2741,8 @@ run "...the check, the request named again: INSTALLED ALREADY, nothing handed on
 run "...the search: the host's certificate is the new one - nothing waits" ok vmware_cert_install_check.yml -e "$csearch" \
     -- "No certificate of vCenter and its hosts waits for its install: 1 read"
 # VMware - certificate request (on demand): a CSR and an order for the hosts named, now
-mkdir -p "$work/pending-dir"
-creq="{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\", \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\"}, \"vmware_cert_request_maintenance\": false, \"vmware_cert_pending_dir\": \"$work/pending-dir\"}"
+mkdir -p "$cert_work/pending-dir"
+creq="{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\", \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\"}, \"vmware_cert_request_maintenance\": false, \"vmware_cert_pending_dir\": \"$cert_work/pending-dir\"}"
 run "certificate request: no name - refused, nothing read or sent" fail vmware_cert_request.yml -e "$creq" -- "SA-VMCERT-01: Pick the vCenter or ESXi hosts"
 run "...a wildcard - refused (each name gets a CSR and a request)" fail vmware_cert_request.yml -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_*"]}' \
     -- "Use exact host names without wildcards (DC0_C0_"
@@ -2860,7 +2866,7 @@ EOPY
     t_smtp_pid=$!
     for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$smtp_port") 2>/dev/null && break; sleep 0.1; done
 
-    t_dir="$work/cert-dir"
+    t_dir="$cert_work/cert-dir"
     # Preflight checks: bad SN catalog (with close-name suggestion), bad SMTP relay, and unwritable dir MUST fail
     # BEFORE entering maintenance mode or making any CSR on $empty_host.
     n1=$(cn csn3)
@@ -2888,12 +2894,12 @@ EOPY
         && echo "ok   -   ...bad email relay left host out of maintenance and made no CSR" \
         || { echo "FAIL -   ...bad email relay changed state"; fails=$((fails + 1)); }
 
-    ro_dir="$work/cert-dir-ro"
+    ro_dir="$cert_work/cert-dir-ro"
     mkdir -p "$ro_dir" && chmod 555 "$ro_dir"
     run "targeted request ($empty_host), unwritable directory: fails preflight before maintenance/CSR (SA-VMCERT-09)" fail \
         vmware_cert_request.yml -e "{\"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_maintenance\": true,
                \"vmware_cert_request_servicenow\": false, \"vmware_cert_request_dir\": \"$ro_dir\"}" \
-        -- "SA-VMCERT-09"
+        -- "SA-VMCERT-09" "is not writable" "!SA-VMCERT-21"
     chmod 755 "$ro_dir"
     [ "$(hostmaint "$empty_host")" = "False" ] && ! grep -q "make the CSRs" "$work/out.txt" \
         && echo "ok   -   ...unwritable directory left host out of maintenance and made no CSR" \

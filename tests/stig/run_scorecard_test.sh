@@ -191,13 +191,14 @@ else bad "  ...the website page: $n trend lines (${page:-no page})"; fi
 # opens them: the page unpacked as site-report.js does (tests/email/unpack_deferred.py), the same greps on it
 up="$work/unpacked.html"
 [ -n "$page" ] && "$py" "$repo/tests/email/unpack_deferred.py" "$page" > "$up"
-# 1.67.0: a line per platform in its hue, the filter buttons, each collection that opens, the rows tagged
-if [ -n "$page" ] && [ "$(grep -o '<svg class="spark hu[0-9]"' "$page" | wc -l)" = 4 ] && grep -q '<div class="facets" hidden' "$page" \
+# 1.139.0: Atlas uses the dashboard's Platform and Collection selectors.
+if [ -n "$page" ] && [ "$(grep -o '<svg class="spark hu[0-9]"' "$page" | wc -l)" = 4 ] && grep -q '<div class="facets dfx" hidden' "$page" \
    && grep -q 'class="defer-' "$page" && ! grep -q 'class="defer-' "$up" \
    && [ "$(grep -o '<tr class="xr" hidden>' "$up" | wc -l)" -gt 20 ] && grep -q 'data-pf="pf1 pf5" data-col="c2" id="col-2"' "$page" \
    && grep -q '<h2>Findings (10)' "$page" && grep -q '<h2>Hosts (13)' "$page" \
-   && grep -q 'data-fv="pf2"' "$page" && grep -q '<option value="c3">SITEA - Windows Server</option>' "$page"; then
-    ok "  ...by platform: a line per platform, the Platform and Collection buttons, each collection opens"
+   && grep -Eq '<select class="fsel" data-fk="pf">(<option [^>]+>[^<]*</option>)*<option value="pf2">Windows</option>' "$page" \
+   && grep -Eq '<select class="fsel" data-fk="col">(<option [^>]+>[^<]*</option>)*<option value="c3">SITEA - Windows Server</option>' "$page"; then
+    ok "  ...by platform: a line per platform, the Platform and Collection selectors, each collection opens"
 else bad "  ...the website page's platforms"; fi
 # 1.68.0: the names link to STIG Manager's plain address (no # or ?: 1.6.18's page would stop), the rule number's copy
 # button, a rule opened - its check and fix text with Copy check and Copy fix (1.73.0: a text with no command has no button,
