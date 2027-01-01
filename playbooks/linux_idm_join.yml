@@ -30,7 +30,7 @@
     - name: IdM | separate typed names
       ansible.builtin.set_fact:
         _ij_typed: >-
-          {{ _ij_input.replace('\n', ',').split(',') | map('trim') | reject('equalto', '') | unique(case_sensitive=true) | list }}
+          {{ _ij_input.replace(',', ' ').split() | unique(case_sensitive=true) | list }}
       delegate_to: localhost
       delegate_facts: true
 

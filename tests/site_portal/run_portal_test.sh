@@ -227,7 +227,7 @@ if [ -n "${E2E_CAPTURE_DIR:-}" ]; then
     grep -o 'Wall: [^"]*' "$work/out.txt" | head -1 > "$E2E_CAPTURE_DIR/wall-summary.txt"
 fi
 # 1.136.0: the Ops monitor off (the default) - the deploy writes what the fixture holds (tests/fixtures/wall_v1351_deploy, made
-# by 1.135.1, renewed at 1.157.0, 1.186.0, 1.188.0, 1.190.0, 1.193.0, 1.198.0 and 1.208.0 with the settings added since; the AAP address is @AAP_URL@,
+# by 1.135.1, renewed at 1.157.0, 1.186.0, 1.188.0, 1.190.0, 1.193.0, 1.198.0, 1.208.0 and 1.209.0 with the settings added since; the AAP address is @AAP_URL@,
 # this server's DNS domain (the default of portal_sources_domains) is @DOMAIN@). The Wall: line: below.
 fx="$repo/tests/fixtures/wall_v1351_deploy"
 # the role's rule: the part after the first dot of a name with three labels or more, nothing for a short name or an address

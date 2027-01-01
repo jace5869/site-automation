@@ -361,6 +361,9 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
     case('invalid', 'SA-IDMJ-01', [], [], idm_join_new_hosts='app01.example.123')
     case('multi', 'Would ensure ipa-client', [], [], idm_join_new_hosts=HOST + ',\napp02.corp.example.mil',
          site_exclude_hosts=['app02'])
+    for sep in ('\n', '\r\n', ' '):       # one name per line, without a comma
+        case('multi', 'Would ensure ipa-client', [], [], idm_join_new_hosts=HOST + sep + 'app02.corp.example.mil' + sep,
+             site_exclude_hosts=['app02'])
     case('empty', 'SA-IDMJ-01', [], [], idm_join_new_hosts='')
     case('limited', 'SA-IDMJ-19', [], [])
     case('excluded', 'no hosts matched', [], [], site_exclude_hosts=['app01'])
