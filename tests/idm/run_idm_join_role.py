@@ -304,7 +304,7 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
             raise AssertionError(out[-2200:])
         if 'Dump every host' in out:
             assert '"_ij_login": {}' in out and '"_ij_rpc": {}' in out and '"_ij_install": {}' in out
-        if mode.startswith('lost_'):
+        if mode.startswith('lost_') and mode != 'lost_clear':
             assert 'connection to the server lost during the join: check it, then run again with Join again = yes' in out, out[-1200:]
             assert 'unreachable=1' not in out and 'failed=1' in out
             assert (work / 'invalidate').exists() == (mode in ('lost_during', 'lost_log', 'lost_revoke'))
@@ -400,7 +400,7 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
          ['install', 'undo'], idm_join_hostgroups='AUTO,linux,missing')
     for mode in ('lost_group', 'lost_group_denied'):
         case(mode, 'SA-IDMJ-24', rollback, ['install'], idm_join_hostgroups='AUTO,linux,missing')
-    case('lost_clear', 'SA-IDMJ-24', rpc + ['hostgroup_add_member', 'hostgroup_remove_member'], ['install'])
+    case('lost_clear', 'joined CORP.EXAMPLE.MIL', rpc + ['hostgroup_add_member'], ['install'])     # nothing to clear on a fresh join
     case('lost_before', 'SA-IDMJ-24', rpc[:3], ['install'], idm_join_new_hosts=HOST + ',' + PEER)
     assert (work / 'peer_calls').read_text().splitlines() == rpc + ['hostgroup_add_member']
     case('lost_during', 'SA-IDMJ-24', rpc + ['host_mod'], [])

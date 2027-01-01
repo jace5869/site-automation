@@ -248,6 +248,8 @@
     path: /var/lib/site-automation-idm-join.pending
     state: absent
   register: _ij_clear
+  # Only when there is one: on a fresh join a lost connection here would undo the groups of a healthy, joined server.
+  when: _ij_before.pending | default('') | length > 0
 
 - name: IdM | count this join for inventory sync
   ansible.builtin.set_fact:
