@@ -86,6 +86,10 @@ class Idm(BaseHTTPRequestHandler):
         elif method in ('hostgroup_add_member', 'hostgroup_remove_member'):
             assert opts == dict(host=[target])
             result['completed'] = int(name not in ('missing', 'auto'))
+            if method == 'hostgroup_remove_member':
+                assert name == 'linux'
+                if os.environ['MODE'] == 'lost_group_denied':
+                    error = dict(code=2100, name='ACIError')
             if name == 'auto':
                 assert method == 'hostgroup_add_member'
                 result['failed'] = dict(member=dict(host=[[HOST, 'This entry is already a member']]))
@@ -242,12 +246,18 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
     execute = ActionBase._execute_module
     def disconnect(self, *args, **kwargs):
         point = dict(lost_before='_ij_packages', lost_during='_ij_install', lost_after='_ij_probe',
-                     lost_log='_ij_log', lost_revoke='_ij_install', lost_cleanup='_ij_remove_ca')[os.environ['MODE']]
+                     lost_log='_ij_log', lost_group='_ij_log', lost_group_denied='_ij_log',
+                     lost_clear='_ij_clear', lost_revoke='_ij_install', lost_cleanup='_ij_remove_ca')[os.environ['MODE']]
         # Core 2.22 converts a register name into a mapping.
         register = self._task.register
         if (point in (register if isinstance(register, dict) else [register])
                 and self._play_context.remote_addr == 'app01.corp.example.mil'
                 and (point != '_ij_probe' or 'proof' in self._task.args['argv'])):
+            if point == '_ij_log':
+                from pathlib import Path
+                lab = Path(os.environ['LAB'])
+                before = 'pending' if os.environ['MODE'] == 'lost_log' else 'calls'
+                (lab / 'before_log').write_text((lab / before).read_text())
             raise AnsibleConnectionFailure('test connection lost')
         return execute(self, *args, **kwargs)
     ActionBase._execute_module = disconnect
@@ -272,8 +282,9 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
         events.write_text('')
         (work / 'server_read').unlink(missing_ok=True)
         (work / 'invalidate').unlink(missing_ok=True)
+        (work / 'before_log').unlink(missing_ok=True)
         (work / 'kdc.log').write_text('')
-        if mode not in ('again', 'pending', 'clean'):
+        if mode not in ('again', 'pending', 'provisional', 'clean'):
             joined.write_text('no')
         inventory = 'app01,other,' + SERVER + ','
         if mode == 'picked':
@@ -297,7 +308,16 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
             assert 'connection to the server lost during the join: check it, then run again with Join again = yes' in out, out[-1200:]
             assert 'unreachable=1' not in out and 'failed=1' in out
             assert (work / 'invalidate').exists() == (mode in ('lost_during', 'lost_log', 'lost_revoke'))
-            assert ('Check cleanup in IdM.' in out) == (mode == 'lost_revoke')
+            assert ('Check cleanup in IdM.' in out) == (mode in ('lost_revoke', 'lost_group_denied'))
+        if mode.startswith('lost_group'):
+            assert (work / 'before_log').read_text().splitlines() == calls
+        if mode == 'lost_log':
+            marker = (work / 'pending').read_text()
+            assert marker == (work / 'before_log').read_text()
+            assert 'ipa-client-install exited with rc 1' in marker and str(work / 'test.log') in marker
+            assert all(secret not in marker for secret in (PW, OTP, SESSION))
+        if mode == 'provisional':
+            assert 'ipa-client-install exited with rc 1' in out and 'healthy. No change' not in out
         if mode == 'lost_before':
             assert PEER + ' joined CORP.EXAMPLE.MIL' in out
         if not calls and mode not in ('expired', 'badca'):
@@ -355,7 +375,7 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
     case('auto', 'joined CORP.EXAMPLE.MIL', rpc + ['hostgroup_add_member'], ['install'], idm_join_hostgroups='AUTO,auto')
     for mode in ('late', 'late_identity'):
         case(mode, 'SA-IDMJ-17', rpc, ['install'])
-        assert (work / 'pending').exists()
+        assert 'Failed to restart sshd.service' in (work / 'pending').read_text()
         case('pending', 'SA-IDMJ-17', [], [])
         case('clean', 'joined CORP.EXAMPLE.MIL', rpc + ['hostgroup_add_member'], ['undo', 'install'], idm_join_again='yes')
         assert not (work / 'pending').exists()
@@ -366,6 +386,7 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
     case('broken', 'SA-IDMJ-09', [], [])
     case('repair', 'joined CORP.EXAMPLE.MIL', rpc + ['hostgroup_add_member'], ['undo', 'install'], idm_join_again='yes')
     case('partial', 'SA-IDMJ-13', rpc + ['host_mod'], ['install', 'undo'], use_act='yes')
+    assert not (work / 'pending').exists()
     evidence = (work / 'evidence').read_text()
     assert all(secret not in evidence for secret in (PW, OTP, SESSION))
     assert all(word in evidence for word in ('SA-IDMJ-13', HOST, 'host_mod HTTP 200', 'enrollment failure detail'))
@@ -373,14 +394,22 @@ if os.environ['MODE'].startswith('lost_') and sys.argv[0].endswith('ansible-play
     case('identity_after', 'SA-IDMJ-15', rpc, ['install'])
     case('proof', 'SA-IDMJ-14', rpc, ['install', 'undo'])
     case('existing', 'SA-IDMJ-13', rpc + ['host_mod'], ['install'])
-    case('group', 'SA-IDMJ-11', rpc + ['hostgroup_add_member'] * 3 + ['hostgroup_remove_member'],
+    assert not (work / 'pending').exists()
+    rollback = rpc + ['hostgroup_add_member'] * 3 + ['hostgroup_remove_member']
+    case('group', 'SA-IDMJ-11', rollback,
          ['install', 'undo'], idm_join_hostgroups='AUTO,linux,missing')
+    for mode in ('lost_group', 'lost_group_denied'):
+        case(mode, 'SA-IDMJ-24', rollback, ['install'], idm_join_hostgroups='AUTO,linux,missing')
+    case('lost_clear', 'SA-IDMJ-24', rpc + ['hostgroup_add_member', 'hostgroup_remove_member'], ['install'])
     case('lost_before', 'SA-IDMJ-24', rpc[:3], ['install'], idm_join_new_hosts=HOST + ',' + PEER)
     assert (work / 'peer_calls').read_text().splitlines() == rpc + ['hostgroup_add_member']
     case('lost_during', 'SA-IDMJ-24', rpc + ['host_mod'], [])
     case('lost_revoke', 'SA-IDMJ-24', rpc + ['host_mod'], [])
     case('lost_after', 'SA-IDMJ-24', rpc, ['install'])
     case('lost_log', 'SA-IDMJ-24', rpc + ['host_mod'], ['install'])
+    case('provisional', 'SA-IDMJ-17', [], [])
+    case('clean', 'joined CORP.EXAMPLE.MIL', rpc + ['hostgroup_add_member'], ['undo', 'install'], idm_join_again='yes')
+    assert not (work / 'pending').exists()
     case('lost_cleanup', 'SA-IDMJ-24', rpc + ['hostgroup_add_member'], ['install'])
 
 if __name__ == '__main__':

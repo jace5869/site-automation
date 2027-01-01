@@ -24,6 +24,7 @@
          or _ij_offset.unreachable | default(false) or _ij_install.unreachable | default(false)
          or _ij_probe.unreachable | default(false) or _ij_clear.unreachable | default(false)
          or _ij_log.unreachable | default(false) or _ij_marker.unreachable | default(false)
+         or _ij_pending.unreachable | default(false) or _ij_drop_pending.unreachable | default(false)
          or _ij_undo.unreachable | default(false) }}
   block:
     - name: IdM | check site settings
@@ -129,7 +130,36 @@
           ignore_unreachable: true
           when: not _ij_lost
       when: not ansible_check_mode and (not _ij_before.healthy or _ij_before.pending | default('') | length > 0)
+    # An ignored disconnect while clearing the marker bypasses rescue.
+    - name: IdM | roll back unconfirmed enrollment after losing the client
+      ansible.builtin.fail:
+        msg: Connection lost after adding host groups.
+      when: _ij_lost and _ij_added | length > 0
   rescue:
+    - name: IdM | keep the coded failure and drop Ansible's copy of the failed task
+      ansible.builtin.set_fact:
+        _ij_summary: >-
+          {{ ansible_failed_result.msg if ansible_failed_result.msg | default('') is match('^SA-IDMJ-') else _ij_issue }}
+        _ij_answer: "{{ _ij_api }}"
+        _ij_rc: "{{ _ij_install.rc | default(-1) }}"
+        _ij_partial: >-
+          {{ _ij_install.rc | default(-1) == 1 and ((_ij_install.stdout | default('') ~ _ij_install.stderr | default(''))
+             is search('(?i)ipa-client-install +--uninstall')) }}
+        ansible_failed_result: {}
+        ansible_failed_task: {}
+      no_log: true
+
+    - name: IdM | remove only memberships added here
+      ansible.builtin.include_tasks: undo_api.yml
+      loop: "{{ _ij_added }}"
+      loop_control:
+        loop_var: _ij_group
+      vars:
+        _ij_method: hostgroup_remove_member
+        _ij_key: "{{ _ij_group }}"
+        _ij_options:
+          host: ["{{ _ij_host }}"]
+
     - name: IdM | diagnose and undo only this attempt
       ansible.builtin.include_tasks:
         file: failure.yml

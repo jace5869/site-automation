@@ -1,18 +1,5 @@
 ---
-- name: IdM | keep the coded failure and drop Ansible's copy of the failed task
-  ansible.builtin.set_fact:
-    _ij_summary: >-
-      {{ ansible_failed_result.msg if ansible_failed_result.msg | default('') is match('^SA-IDMJ-') else _ij_issue }}
-    _ij_answer: "{{ _ij_api }}"
-    _ij_rc: "{{ _ij_install.rc | default(-1) }}"
-    _ij_partial: >-
-      {{ _ij_install.rc | default(-1) == 1 and ((_ij_install.stdout | default('') ~ _ij_install.stderr | default(''))
-         is search('(?i)ipa-client-install +--uninstall')) }}
-    ansible_failed_result: {}
-    ansible_failed_task: {}
-  no_log: true
-
-- name: IdM | find the first error from this installation before any cleanup
+- name: IdM | find the first error from this installation before client cleanup
   ansible.builtin.command:
     argv: ["{{ ansible_python_interpreter }}", -c, "{{ lookup('ansible.builtin.file', role_path ~ '/files/diagnostics.py') }}", client]
     stdin: >-
@@ -100,16 +87,13 @@
   register: _ij_marker
   ignore_errors: true
 
-- name: IdM | remove only memberships added here
-  ansible.builtin.include_tasks: undo_api.yml
-  loop: "{{ _ij_added }}"
-  loop_control:
-    loop_var: _ij_group
-  vars:
-    _ij_method: hostgroup_remove_member
-    _ij_key: "{{ _ij_group }}"
-    _ij_options:
-      host: ["{{ _ij_host }}"]
+- name: IdM | remove this attempt's provisional marker after a failed join
+  ansible.builtin.file:
+    path: /var/lib/site-automation-idm-join.pending
+    state: absent
+  when: _ij_rc | int > 0 and not _ij_late and _ij_pending is changed and _ij_state.healthy is defined
+  register: _ij_drop_pending
+  ignore_errors: true
 
 - name: IdM | clear all credentialed replies before diagnostics and ACT
   ansible.builtin.include_tasks: discard.yml
@@ -129,6 +113,7 @@
       {{ _ij_answer if _ij_summary is match('^SA-IDMJ-1[01]:') else '' }}
       {{ 'IdM entry left in place for ' ~ _ij_host ~ '.' if _ij_created else '' }}
       {{ 'Could not save the unfinished step.' if _ij_marker is failed else '' }}
+      {{ 'Could not remove the provisional marker.' if _ij_drop_pending is failed else '' }}
       {{ 'Check cleanup in IdM.' if _ij_cleanup else '' }}
       {{ 'Check client uninstall.' if _ij_undo.rc | default(0) not in [0, 2] else '' }}
 

@@ -203,6 +203,17 @@
   failed_when: false
   no_log: true
 
+# Keep a safe explanation even if SSH drops during diagnostics or proof.
+- name: IdM | record an installer error before reading logs
+  ansible.builtin.copy:
+    content: "ipa-client-install exited with rc {{ _ij_install.rc }}. Check /var/log/ipaclient-install.log.\n"
+    dest: /var/lib/site-automation-idm-join.pending
+    mode: '0600'
+    force: false
+  register: _ij_pending
+  ignore_errors: true
+  when: _ij_install.rc | default(-1) | int > 0
+
 # Do not let the command and its arguments become ansible_failed_result.
 - name: IdM | require a clean installer exit
   ansible.builtin.assert:

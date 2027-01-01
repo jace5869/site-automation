@@ -1312,7 +1312,7 @@ NARROW = {"vmware_vcenters": ("protected_check.yml",
 INCLUDE_ROLE = re.compile(r"(?:include_role|import_role):\s*\n((?:[ \t]+\S.*\n?){1,4})")
 ROLE_NAME = re.compile(r"^\s*name:\s*[\"']?([^\"'\s]+)", re.M)
 TASKS_FROM = re.compile(r"^\s*tasks_from:\s*[\"']?([^\"'\s]+)", re.M)
-INCLUDE_TASKS = re.compile(r"(?:include_tasks|import_tasks):\s*[\"']?([A-Za-z0-9_./-]+\.yml)")
+INCLUDE_TASKS = re.compile(r"(?:include_tasks|import_tasks):\s*(?:(?:\{\s*)?file:\s*)?[\"']?([A-Za-z0-9_./-]+\.yml)")
 ROLES_LIST = re.compile(r"^\s*-\s*(?:role:\s*)?([a-z][a-z0-9_]*)\s*$", re.M)
 
 
@@ -1358,6 +1358,9 @@ def follow(text, role, seen, checks):
             for t in picked or [tf.group(1) if tf else None]:
                 found += role_files(name.group(1), t, seen, checks)
     for m in INCLUDE_TASKS.finditer(text):
+        # Keep the portal's controller-side ACT and report settings out of the triage template.
+        if (role, m.group(1)) == ("portal_triage", "side.yml"):
+            continue
         if role:
             found += role_files(role, m.group(1), seen, checks)
     return found

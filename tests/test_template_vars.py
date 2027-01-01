@@ -44,6 +44,17 @@ def main():
             all_on = yaml.load(on, Loader=NoDuplicates)
             if not isinstance(all_on, dict) or not all_on:
                 fails.append("%s: no settings when switched on" % name)
+            elif os.path.basename(path) == "linux_idm_join.yml":
+                with open(os.path.join(ROOT, "roles", "idm_join", "defaults", "main.yml"), encoding="utf-8") as defaults:
+                    expected = set(yaml.safe_load(defaults))
+                # The ACT explanation path reached through failure.yml.
+                expected.update("site_act_" + key for key in (
+                    "allow", "ca", "concurrency", "diagnose_only_groups", "enabled", "env", "evidence_text",
+                    "extra_instructions", "group", "level", "model", "model_timeout", "models", "provider",
+                    "timeout", "url", "urls"))
+                missing = sorted(expected - all_on.keys())
+                if missing:
+                    fails.append("%s: missing settings: %s" % (name, ", ".join(missing)))
         except yaml.YAMLError as e:
             fails.append("%s: %s" % (name, str(e).splitlines()[0]))
     if fails:

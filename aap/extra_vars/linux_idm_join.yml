@@ -32,6 +32,9 @@
 ## the EE.
 # idm_join_server: "{{ lookup('ansible.builtin.env', 'IDM_SERVER') }}"
 
+## Inventory name for read-only failure evidence. Empty disables it.
+# idm_join_server_inventory_name: "{{ _ij_server | default(idm_join_server) }}"
+
 ## Request an update of the job inventory's IdM source after a verified join.
 # idm_join_sync_inventory: false
 
@@ -41,8 +44,23 @@
 ## Kerberos realm of the IdM domain.
 # idm_join_realm: "{{ idm_join_domain | upper }}"
 
+## CA file in the execution environment. An empty credential file uses system trust.
+# idm_join_ca_path: "{{ lookup('ansible.builtin.env', 'IDM_CA_PATH') }}"
+
 ## Existing IdM login to check with id. Use a user that is not local to the client.
 # idm_join_test_user: admin
+
+## Only retry host_add with force when IdM reports a missing A/AAAA record.
+# idm_join_allow_missing_dns: false
+
+## Create home directories on first login.
+# idm_join_mkhomedir: true
+
+## Leave chrony as it is.
+# idm_join_no_ntp: true
+
+## Ask SSSD to update DNS.
+# idm_join_dns_update: false
 
 # ---- site_exclude --------------------------------------------------------------------------------
 ## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of
@@ -58,8 +76,105 @@
 ## a CA file for AAP's own HTTPS certificate ("" = what the execution environment trusts)
 # report_history_aap_ca_path: ""
 
+# ---- site_act - usually in all.yml ---------------------------------------------------------------
+## ACT (GenAI) on top of ANY check playbook. The check roles already did the cheap, certain part:
+## they found WHAT is wrong (site_findings) and know which read-only command shows more (each
+## finding's `hint`). This role hands that to ACT (the act_triage role) to find out WHY, and to
+## propose - or, if you allow it, make - the fix. Turn it on with use_act=true. Pick one level per
+## job template: explain The role runs the findings' look commands itself and gives ACT their
+## output. ACT runs NOTHING. You get a root cause and a suggested fix in words. Safest start; no
+## approval step needed. (ACT evidence mode) diagnose ACT investigates by running read-only commands
+## itself and proposes exact fix commands. Every change is refused and waits for a person: the job
+## fails with NEEDS APPROVAL, the workflow's approval step asks, and act_fix_approved.yml applies
+## exactly what was approved. (ACT loop mode, no --allow) self-heal Like diagnose, but ACT may run
+## the fixes that match site_act_allow by itself (e.g. restart chronyd). Anything else still waits
+## for approval.
+# site_act_level: explain
+
+## ACT at all (1.3.0): false = no job calls ACT - no request, no model endpoint or key needed, no
+## error; each report says "ACT is off (site_act_enabled false)" in one line and the job stays green
+## (an enclave without a model). Usually in all.yml (docs/ENCLAVES.md).
+# site_act_enabled: true
+
+## self-heal only: regular expressions of fix commands ACT may run without a person. Each must match
+## the WHOLE command. Keep them narrow, e.g. site_act_allow: ['systemctl restart
+## (chronyd|rsyslog|crond)']
+# site_act_allow: []
+
+## Hosts where ACT may only diagnose - never fix by itself, whatever site_act_level says: AAP itself
+## (a fix could stop the job that is running it) and vendor-managed appliances. The apply step
+## (act_fix_approved.yml) skips them too: a person applies the fix there by hand. AAP (groups aap,
+## aap_hosts) is ALWAYS in this list (roles/site_act/vars/main.yml); the list adds to it.
+# site_act_diagnose_only_groups: [aap, aap_hosts, sat, idm, netapp, netapp_console_hosts]
+
+## ---- Which model ACT talks to -----------------------------------------------------------------
+## site_act_provider genai GenAI.mil (the default) asksage Ask Sage - RETIRED FOR NOW: do not pick
+## it (kept for when it returns) genai-beta the GenAI.mil beta proxy (preview models)
+## site_act_models the model to use FOR EACH provider, e.g. {genai: gemini-4-argon-withtools,
+## asksage: gpt-5.6-sol-gov} so the model follows whichever provider is picked. A provider not
+## listed uses ACT's own default model. site_act_urls the API URL for each provider, e.g. {asksage:
+## https://<host>/server/openai/v1/chat/completions}; a provider not listed uses ACT's default URL
+## site_act_model one model for this run, whatever the provider (e.g. a survey answer); empty =
+## site_act_models site_act_url one URL for this run; empty = site_act_urls site_act_ca a CA bundle
+## file ON THE HOSTS for the provider's TLS certificate (internal/DoD CA); empty = the host's system
+## trust store The API KEY never goes here: it comes from an AAP credential - "ACT model key" (GenAI
+## and Ask Sage keys) or "ACT GenAI beta key". ACT runs ON EACH HOST, so the hosts must be able to
+## reach the provider's URL (a proxy or firewall rule may be needed).
+# site_act_provider: genai
+
+## the model for each provider (see above): the model follows the provider picked
+# site_act_models: {genai: gemini-4-argon-withtools, asksage: gpt-5.6-sol-gov}
+
+## the API URL for each provider; a provider not listed uses ACT's default
+# site_act_urls: {}
+
+## one model for this run, whatever the provider (e.g. a survey answer); empty = site_act_models
+# site_act_model: ""
+
+## one URL for this run; empty = site_act_urls
+# site_act_url: ""
+
+## a CA bundle file ON THE HOSTS for the provider's certificate; empty = the host's trust store
+# site_act_ca: ""
+
+## Any other ACT environment settings (advanced; these win over the ones above), e.g. {HTTPS_PROXY:
+## "http://proxy.yoursite.mil:8080"}. See the top of vendor/act/act for the list. Every ACT job
+## streams the model's answer (ACT_STREAM=1), so a firewall or proxy idle timeout does not cut a
+## long answer ("connection reset by peer"); {ACT_STREAM: "0"} here turns that off.
+# site_act_env: {}
+
+## Seconds the model may take for ONE answer, retries after a provider hiccup included (ACT's
+## GENAI_TIMEOUT; ACT's own default, 90, is too short for a long analysis or a busy provider). Every
+## ACT job uses it: the runbooks' use_act, the VMware alarms and capacity analyses, service watch.
+# site_act_model_timeout: 600
+
+## seconds for one whole ACT run (several answers): keep it above site_act_model_timeout
+# site_act_timeout: 1200
+
+## How many hosts may run ACT at the same time in one job (0 = no limit: as many as the job's
+## forks). The jobs that ask ACT about evidence on the AAP side (log analysis, the VMware alarms,
+## the WAR ...) ask this many questions at a time (0 = up to 4 at a time). Every host in a job uses
+## the same key, and GenAI.mil's default quota is 60 requests and 200,000 tokens a minute per key: a
+## run on many hosts at once gets HTTP 429 (too many requests).
+# site_act_concurrency: 3
+
+## 1.136.0: hosts of one job with the same findings, at level explain: ACT reads the first of them,
+## the others take its answer (their reports say so). The findings are compared without numbers,
+## times, addresses and the host's own names. Diagnose and self-heal are always per host. false =
+## ACT reads every host.
+# site_act_group: true
+
+## anything ACT should know about this site
+# site_act_extra_instructions: ""
+
+## extra evidence (troubleshoot.yml passes what it collected)
+# site_act_evidence_text: ""
+
 # ---- site_findings - usually in all.yml ----------------------------------------------------------
 ## ---- Linux or Windows (set by the playbook; do not set) -----------------------------------------
 ## Linux playbooks run the roles check_<name>, the Windows ones (win_*.yml) the roles
 ## win_check_<name>.
 # site_os: linux
+
+## check_ (Linux) or win_check_ (Windows): set by the playbook from site_os
+# site_check_role_prefix: "{{ 'win_check_' if site_os == 'windows' else 'check_' }}"
