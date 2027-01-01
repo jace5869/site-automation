@@ -322,7 +322,8 @@ def _is_ephemeral_service(unit_name):
     base = unit_name[:-8] if unit_name.endswith(".service") else unit_name
     if _EPHEMERAL_USER_SVC_RE.match(base):
         return True
-    if base.startswith(("session-", "run-", "dbus-:")):
+    # Names made by systemd-run only. A site's own run-backup.service is an ordinary service.
+    if base.startswith("dbus-:") or re.match(r"(?:session-c?\d+|run-(?:r[0-9a-f]+|u\d+|p\d+-i\d+))$", base):
         return True
     if base.startswith("sshd@") and len(base) > len("sshd@"):
         return True
@@ -362,7 +363,7 @@ def collect_services(timeout):
                 if len(parts) < 2:
                     bad += 1
                     continue
-                if _is_ephemeral_service(parts[0]):
+                if _is_ephemeral_service(parts[0]) or parts[1] == "transient":
                     continue
                 items["enabled:" + parts[0]] = parts[1]
             if bad:
@@ -391,9 +392,10 @@ def collect_services(timeout):
             if len(parts) < 4:
                 bad += 1
                 continue
-            if _is_ephemeral_service(parts[0]):
+            state = "%s/%s" % (parts[2], parts[3])
+            if _is_ephemeral_service(parts[0]) and not _is_svc_failed(state):
                 continue
-            items["running:" + parts[0]] = "%s/%s" % (parts[2], parts[3])
+            items["running:" + parts[0]] = state
         if bad:
             parse_issues = True
             notes.append("systemctl list-units had %d unparseable line(s)" % bad)
@@ -1131,7 +1133,13 @@ def _unit_file_state(items, unit):
 
 
 def _is_svc_failed(val):
-    return isinstance(val, str) and (val == "failed" or val.startswith("failed/"))
+    """Failed, or crashing and started again by systemd over and over."""
+    return isinstance(val, str) and (val == "failed" or val.startswith(("failed/", "activating/auto-restart")))
+
+
+def _is_on_demand(unit, states):
+    """Started by something else and stopped again without an administrator (sssd-kcm and pcscd after a login)."""
+    return states == {"static"} or (states == {"indirect"} and unit.startswith(("sssd-", "pcscd.")))
 
 
 def _is_svc_active(val):
@@ -1181,15 +1189,15 @@ def _compare_services(b_items, a_items):
 
         if key.startswith("running:"):
             unit = key[len("running:"):]
-            if _is_ephemeral_service(unit):
-                continue
             b_val = b_items.get(key)
             a_val = a_items.get(key)
+            failed = _is_svc_failed(b_val) or _is_svc_failed(a_val)
+            if _is_ephemeral_service(unit) and not failed:
+                continue
             b_uf = _unit_file_state(b_items, unit)
             a_uf = _unit_file_state(a_items, unit)
             uf_states = set(s for s in (b_uf, a_uf) if s is not None)
-            is_static = (uf_states == {"static"})
-            if is_static and not _is_svc_failed(b_val) and not _is_svc_failed(a_val):
+            if _is_on_demand(unit, uf_states) and not failed:
                 continue
             if _is_svc_inactive_or_missing(b_val) and _is_svc_inactive_or_missing(a_val):
                 continue

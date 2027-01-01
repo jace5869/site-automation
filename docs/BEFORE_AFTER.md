@@ -32,8 +32,8 @@ Each server prints one short list of lines:
 It compares installed RPM packages, systemd service states, listening TCP/UDP ports (ignoring PID
 changes alone), persistent mounts (`/tmp` and `/dev/shm` kept), and local user/group numbers. It
 does **not** compare contents of files, configuration settings, or kernel parameters (`sysctl`).
-To cut noise, it leaves out transient service instances (user, session, connection, crash) and
-non-failed static units (failed units are always shown), and groups temporary wildcard UDP ports
+To cut noise, it leaves out services that start and stop by themselves (sessions, connections, static
+units, smart card and `sssd` helpers), except when they failed, and groups temporary wildcard UDP ports
 under `udp temporary port` by program name. For mounts, it leaves out kernel/runtime mounts, mounts
 below `autofs`, and container mounts (`overlay`, `/var/lib/containers`, `/run`, `netns`, container
 `shm`), and records device names, network sources, and bind roots without disk UUIDs.
