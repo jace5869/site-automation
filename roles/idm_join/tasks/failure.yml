@@ -132,6 +132,16 @@
 
 - name: IdM | always return the original failure even if ACT is unavailable
   block:
+    - name: ACT | old copies on this host (ACT on or off; roles/site_act/tasks/old_copies.yml)
+      ansible.builtin.include_role:
+        name: site_act
+        tasks_from: old_copies.yml
+      vars:                       # a host that was refused or is half joined is only looked at
+        site_act_old_bin: report
+        site_act_install: false
+        site_act_fix_user_model: false
+      when: not _ij_lost | default(false) | bool and _ij_state | default({}) | length > 0
+
     - name: IdM | explain the failure with ACT when requested
       ansible.builtin.include_role:
         name: site_act

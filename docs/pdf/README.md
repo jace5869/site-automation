@@ -26,7 +26,7 @@ spaces.
 | [ACT-5Ws-Leadership-Brief.pdf](../../guides/ACT-5Ws-Leadership-Brief.pdf) | Leadership brief: ACT with AAP (who, what, when, where, why) | - |
 | [ACT-5Ws-Standalone-Brief.pdf](../../guides/ACT-5Ws-Standalone-Brief.pdf) | Leadership brief: ACT on its own | - |
 
-**Versions.** The PDFs are rebuilt with every release (site-automation 1.208.1, ACT 0.7.7) and share one look. The
+**Versions.** The PDFs are rebuilt with every release (site-automation 1.209.0, ACT 0.9.0) and share one look. The
 ACT PDFs say GenAI.mil only (Ask Sage is retired for now).
 
 The PDFs carry no classification or distribution markings. Add the ones your site requires

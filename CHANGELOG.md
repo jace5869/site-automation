@@ -1,12 +1,26 @@
 # Changelog
 
-## Unreleased
+## 1.209.0 — 2027-01-01
 
-- **Linux - join IdM** checks the selected RHEL hosts, creates missing IdM entries and joins each client
-  with a one-time password. It verifies the join and leaves healthy clients alone.
+- **Linux - join IdM** joins a new RHEL 8, 9 or 10 server to IdM. Type its full name: it does not have to be in the inventory.
+  The job checks name, DNS, login, clock, ports and the package first, creates the host in IdM, joins with a one-time
+  password and proves it (host key, SSSD, a test user). A healthy joined server stays as it is.
+- **When a join fails** you get the first real cause in plain words with a code (`SA-IDMJ-01` to `24`) and the fix, also from
+  the IdM server's logs. The job undoes only what it did itself. With **Ask ACT** you get an explanation.
+- The new server appears in AAP at the next sync of the IdM inventory. The job can start that sync.
+- **ACT 0.9.0 is in this zip** (before: 0.7.7 plus separate ACT zips). New since then: two servers in one session (`act --peer`),
+  a fix on the other server after your yes, `:watch` (try it again and watch both sides) and `:compare` (what is different, also
+  for STIG work). Run **ACT - find and replace old copies**. Details: ACT-Linux releases 0.8.0 to 0.9.0.
+- Tested with a real IdM server and ansible-core 2.16, and with stand-ins on both versions. Not tested on a site's own RHEL.
 
-**To set up** create a separate join account and credential, then run **AAP - set up job templates**.
-See [Linux - join IdM](docs/IDM_JOIN.md).
+**To set up** (each step in full: [docs/IDM_JOIN.md](docs/IDM_JOIN.md))
+1. Sync the project in AAP.
+2. In the IdM web UI create a service account with the role **IT Specialist**. Log in with it once and change its first password.
+3. In AAP create the credential **IdM join** (type of the IdM inventory: server, login, password, CA). In **AAP - set up job templates** set `aap_templates_inventory` to the inventory
+   filled from IdM and map `idm_join` (IdM join) and `machine` (a local SSH account with sudo that exists before the join) in
+   `aap_templates_credentials`. Run it with `aap_templates_only: ["Linux - join IdM"]`.
+4. Leave **Limit** of the new template empty: a new server is not in the inventory yet.
+5. Run **ACT - find and replace old copies** for ACT 0.9.0.
 
 ## 1.208.1 — 2026-12-31
 

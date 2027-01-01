@@ -169,6 +169,7 @@ class Api:
 """ + stop))
     act = work / 'roles/site_act/tasks'
     act.mkdir(parents=True)
+    (act / 'old_copies.yml').write_text('- ansible.builtin.debug: {msg: old copies looked at}\n')
     (act / 'main.yml').write_text('''
 - name: Save ACT input for checks
   ansible.builtin.copy:

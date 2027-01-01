@@ -137,6 +137,9 @@
 ## a CA bundle file ON THE HOSTS for the provider's certificate; empty = the host's trust store
 # site_act_ca: ""
 
+## Directory containing the installed ACT executable on managed hosts.
+# act_triage_dest_dir: /opt/act
+
 ## Any other ACT environment settings (advanced; these win over the ones above), e.g. {HTTPS_PROXY:
 ## "http://proxy.yoursite.mil:8080"}. See the top of vendor/act/act for the list. Every ACT job
 ## streams the model's answer (ACT_STREAM=1), so a firewall or proxy idle timeout does not cut a
@@ -170,7 +173,39 @@
 ## extra evidence (troubleshoot.yml passes what it collected)
 # site_act_evidence_text: ""
 
+## Old copies of ACT on the hosts (1.53.0): an `act` someone put there by hand runs instead of the
+## one the jobs install (/opt/act/act) when a person types act, with its own saved model. Every job
+## that can run ACT on a host looks, ACT on or off, once per host
+## (roles/site_act/tasks/old_copies.yml; the job "ACT - find and replace old copies" on its own).
+## where an old act may be; missing, or a link into /opt/act, is left alone
+# site_act_old_bins: [/usr/local/bin/act]
+
+## link = keep the old one in /opt/act/old (0700), then link it to /opt/act/act; delete = keep it,
+## then remove it; report = only say it
+# site_act_old_bin: link
+
+## true = install the jobs' ACT in act_triage_dest_dir when missing and link missing or dangling
+## site_act_old_bins paths (the survey pick list also accepts "No - only replace what is there" and
+## "Yes - install and link it")
+# site_act_install: false
+
+## true = a user's saved genai.model (~/.config/act/config.json) set to the job's model
+# site_act_fix_user_model: false
+
+## where the old-copies check puts the jobs' ACT for a moment (a private folder, removed after); ""
+## = the host's temp folder
+# site_act_stage_dir: ""
+
 # ---- site_findings - usually in all.yml ----------------------------------------------------------
+## A host that cannot be reached (switched off, no network, ssh or WinRM refused, its login refused)
+## in the health checks, the certificate report and renewal, database health, the service watch and
+## troubleshoot: listed as NOT REACHED and left out, and the job is not failed for it. It still
+## counts as checked-for, so the ServiceNow step opens its "no result" ticket. When NO host is
+## reached (a wrong or expired machine credential looks like this) the job fails. true = a host not
+## reached fails the job, as before. Patching, fixes, deploys and the Windows connection test always
+## fail for it.
+# site_unreachable_fails: false
+
 ## ---- Linux or Windows (set by the playbook; do not set) -----------------------------------------
 ## Linux playbooks run the roles check_<name>, the Windows ones (win_*.yml) the roles
 ## win_check_<name>.
