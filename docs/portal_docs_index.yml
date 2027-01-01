@@ -240,6 +240,13 @@
     "area": "AAP"
   },
   {
+    "slug": "before-after",
+    "file": "BEFORE_AFTER.md",
+    "title": "Linux - before and after",
+    "lead": "See what a change did to each Linux server.",
+    "area": "AAP"
+  },
+  {
     "slug": "idm-inventory",
     "file": "IDM_INVENTORY.md",
     "title": "IdM inventory",
