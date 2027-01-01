@@ -10,6 +10,7 @@
   no_log: true
   site_insights_db:
     mode: check
+    defer_status: true
     host: "{{ _sni_db.host }}"
     port: "{{ _sni_db.port | int }}"
     database: "{{ _sni_db.database }}"
@@ -22,6 +23,10 @@
     required: true
   register: _sni_dbc
   check_mode: false             # only reads
+
+- name: Insights check | connection status
+  site_insights_status:
+    failure: "{{ _sni_dbc.db_failure | default('') }}"
 
 - name: Insights check | what the report database holds
   ansible.builtin.debug:

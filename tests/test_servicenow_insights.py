@@ -2430,6 +2430,132 @@ class StoreTables(unittest.TestCase):
         self.assertEqual(self.D.schema(self.Conn([]), False, True)[:2], (0, False))
 
 
+class Diagnostics(unittest.TestCase):
+    """Run the role's visible status tasks with real module results and no database."""
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+        from pathlib import Path
+        from ansible.plugins.loader import init_plugin_loader
+        init_plugin_loader()
+        role = Path(HERE).parent / "roles" / "servicenow_insights"
+        sys.path.insert(0, str(role / "action_plugins"))
+        cls.addClassCleanup(sys.path.remove, str(role / "action_plugins"))
+        cls.tasks = {name: yaml.safe_load((role / "tasks" / (name + ".yml")).read_text())
+                     for name in ("main", "store", "db", "db_check", "db_write", "backfill")}
+        cls.tasks["store"] = cls.tasks["store"][0]["block"]
+
+    def render(self, expr, variables):
+        from ansible.parsing.dataloader import DataLoader
+        from ansible.template import Templar
+        try:
+            from ansible.template import trust_as_template
+        except ImportError:
+            trust_as_template = str
+        return Templar(loader=DataLoader(), variables=variables).template(trust_as_template(expr))
+
+    def show(self, task, variables, failed=False, warnings=0):
+        from site_insights_status import ActionModule
+        self.assertFalse(task.get("no_log"))
+        if "when" in task and not self.render("{{ " + task["when"] + " }}", variables):
+            self.assertFalse(failed)
+            return ""
+        args = {k: self.render(v, variables) for k, v in task["site_insights_status"].items()}
+        action = ActionModule(mock.Mock(args=args, async_val=0, check_mode=False), mock.Mock(), None, None, None, None)
+        # A fresh warning cache per job. Check the actual prefix and folding on both cores.
+        display = action._display
+        with mock.patch.object(display, "_warns", type(display._warns)()), mock.patch.object(display, "display") as printed:
+            result = action.run(task_vars=variables)
+        self.assertEqual(bool(result.get("failed")), failed)
+        self.assertEqual(printed.call_count, warnings)
+        output = " ".join((str(result) + " ".join(call.args[0] for call in printed.call_args_list)).split())
+        self.assertEqual(output.count("[WARNING]:"), warnings)
+        self.assertNotIn("private", output.lower())
+        return output
+
+    def database(self, name, error=None, required=False, missing=False, create=True, portal=False, warnings=0):
+        import site_insights_db as db
+        tasks = self.tasks[name]
+        i = next(i for i, t in enumerate(tasks) if "site_insights_db" in t)
+        hidden = tasks[i]
+        self.assertTrue(hidden["no_log"])
+        spec = hidden["site_insights_db"]
+        variables = dict(servicenow_insights_db_required=required, ansible_check_mode=False)
+        params = dict(mode=spec["mode"], defer_status=spec["defer_status"], create=create,
+                      required=self.render(spec["required"], variables) if isinstance(spec["required"], str) else spec["required"],
+                      warn=spec.get("warn", True), warn_tables=self.render(spec["warn_tables"], variables) if "warn_tables" in spec else True,
+                      password="PRIVATE-password",
+                      rows={"portal": {"org": ["PRIVATE-ticket"]}}, job="test")
+        module = mock.Mock(params=params, check_mode=False)
+        module.exit_json.side_effect = SystemExit
+        store = dict(missing=list(db.STORE_TABLES) if missing else [], error="MySQL error 1142" if missing and create else "")
+        upgrade_error = Exception(1142, "PRIVATE-record") if create else RuntimeError("PRIVATE-schema")
+        with mock.patch.object(db, "AnsibleModule", return_value=module), mock.patch.object(db, "HAS_PYMYSQL", True), \
+                mock.patch.object(db, "connect", return_value=(mock.Mock(), ""), side_effect=error), \
+                mock.patch.object(db, "schema", return_value=(1, False, store)), \
+                mock.patch.object(db, "upgrade_portal", side_effect=upgrade_error if portal else None), \
+                mock.patch.object(db, "write_reports", return_value={}), mock.patch.object(db, "held", return_value=[]), \
+                self.assertRaises(SystemExit):
+            db.main()
+        module.warn.assert_not_called()
+        module.fail_json.assert_not_called()
+        result = module.exit_json.call_args.kwargs
+        self.assertEqual(result["ok"], not error and not missing)
+        result.update(msg="PRIVATE-token", exception="PRIVATE-traceback", rows=["PRIVATE-record"], error="PRIVATE-ticket",
+                      portal_error="PRIVATE-record", warnings=["PRIVATE-password"])
+        if name == "backfill":
+            result = {"results": [{"ok": True}, result, result]}
+        return self.show(tasks[i + 1], {hidden["register"]: result}, bool(error and params["required"]), warnings)
+
+    def test_standalone_module_still_warns(self):
+        import site_insights_db as db
+        module = mock.Mock(params=dict(mode="tickets_load", create=True, warn_tables=True), check_mode=False)
+        module.exit_json.side_effect = SystemExit
+        conn = StoreTables.Conn([t for t in db.OBJECTS if t not in db.STORE_TABLES], deny=True)
+        with mock.patch.object(db, "AnsibleModule", return_value=module), mock.patch.object(db, "HAS_PYMYSQL", True), \
+                mock.patch.object(db, "connect", return_value=(conn, "")), self.assertRaises(SystemExit):
+            db.main()
+        module.warn.assert_called_once()
+        self.assertIn("MySQL error 1142", module.warn.call_args.args[0])
+        self.assertNotIn("db_warning", module.exit_json.call_args.kwargs)
+
+    def test_outage_and_required_failures(self):
+        outage = Exception(2003, "PRIVATE-password")
+        self.assertNotIn("MySQL", self.database("store", outage))
+        self.assertIn("[WARNING]: The report database: MySQL error 2003", self.database("db", outage, warnings=1))
+        for name, code in (("store", 2003), ("store", 1045), ("db_check", 2003), ("backfill", 2003), ("db", 2003), ("db_write", 2003)):
+            text = self.database(name, Exception(code, "PRIVATE-token"), required=name not in ("db_check", "backfill"))
+            self.assertEqual(text.count("MySQL error %d (servicenow_insights_db_required: true)" % code), 1)
+        self.assertIn("Database operation failed", self.database("db_check", RuntimeError("PRIVATE-record")))
+
+    def test_grants(self):
+        for create, why in ((True, "and this account cannot make them (MySQL error 1142)"), (False, "(servicenow_insights_db_create: false)")):
+            text = self.database("store", required=True, missing=True, create=create, warnings=1)
+            self.assertIn("the tables insights_ticket, insights_act_issue and insights_act_class are not there " + why, text)
+            self.assertEqual(text.count("grant the writer CREATE on the database"), 1)
+            text = self.database("db_write", required=True, portal=True, create=create, warnings=1)
+            reason = "MySQL error 1142" if create else "Database operation failed"
+            self.assertEqual(text.count("portal snapshot skipped (%s). Grant CREATE, ALTER, INDEX" % reason), 1)
+            self.assertIn("docs/REPORT_DATABASE.md (Portal upgrade)", text)
+
+    def test_settings(self):
+        window, week = [t for t in self.tasks["main"] if "site_insights_status" in t]
+        opts = dict(servicenow_insights_months=0, servicenow_insights_days=0)
+        self.assertIn("servicenow_insights_months must be 1 or more", self.show(window, opts, failed=True))
+        self.show(window, dict(opts, servicenow_insights_days="0.5"))
+        values = dict(_sni={"ok": True}, servicenow_insights_db=False, _sni_opts=dict(page_periods=True, week_start="someday"))
+        self.assertIn("servicenow_insights_week_start: someday is not a day", self.show(week, values, failed=True))
+        values["_sni_opts"]["week_start"] = " Sunday "
+        self.show(week, values)
+        values["_sni_opts"].update(page_periods=False, week_start="PRIVATE-token")
+        self.show(week, values)
+        self.show(week, dict(values, servicenow_insights_db=True), failed=True)
+        values["_sni_opts"].update(hierarchy_source="map", custom_view=True)
+        self.show(week, values, failed=True)
+        self.show(week, dict(values, _sni={"ok": False}))
+
+
 class ActCache(unittest.TestCase):
     """1.17.0: the ACT cache - each description's issue kept by its key's hash; the issues by ACT's short name, masked
     (the one text the database holds); only new descriptions asked; another model or prompt, another cache."""

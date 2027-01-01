@@ -17,6 +17,7 @@
   no_log: true
   site_insights_db:
     mode: read
+    defer_status: true
     host: "{{ _sni_db.host }}"
     port: "{{ _sni_db.port | int }}"
     database: "{{ _sni_db.database }}"
@@ -36,6 +37,11 @@
   register: _sni_hist
   check_mode: false           # only reads (in Check, nothing is made)
   when: _sni_db.host | length > 0
+
+- name: Insights | report database read status
+  site_insights_status:
+    warning: "{{ _sni_hist.db_warning | default('') }}"
+    failure: "{{ _sni_hist.db_failure | default('') }}"
 
 # 1.68.2: the month just ended, when nothing holds it complete. A run writes only the months wholly inside its window and
 # the month so far, so a short window (servicenow_insights_days 7 or 30, servicenow_insights_months 1) never completed

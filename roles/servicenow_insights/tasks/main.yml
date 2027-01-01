@@ -179,6 +179,11 @@
   ansible.builtin.include_tasks: backfill.yml
   when: servicenow_insights_backfill_months | int > 0
 
+- name: Insights | check the report window
+  site_insights_status:
+    failure: "the window: servicenow_insights_months must be 1 or more (or servicenow_insights_days > 0)"
+  when: not (servicenow_insights_days | float > 0 or servicenow_insights_months | int >= 1)
+
 # 1.17.0: with the report database, each run reads in full only the tickets that changed (docs/REPORT_DATABASE.md, The
 # ticket store); the first run, servicenow_insights_full_refresh or a database not reached: everything, as before.
 # 1.17.0b: the folder the read and the database pass the tickets through is removed however the run ends (always).
@@ -361,6 +366,11 @@
 - name: Insights | time - ACT's issues and fixes done
   ansible.builtin.set_fact:
     _sni_t: "{{ _sni_t | default({}) | combine({'act_a': now().timestamp()}) }}"
+
+- name: Insights | check the first day of the week
+  site_insights_status:
+    failure: "{{ _sni_opts | servicenow_insights_week_error(servicenow_insights_db | bool) }}"
+  when: _sni.ok | default(false) | bool
 
 - name: Insights | the report, worked out (the site and each team)
   no_log: true

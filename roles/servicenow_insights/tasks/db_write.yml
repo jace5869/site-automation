@@ -6,6 +6,7 @@
   no_log: true
   site_insights_db:
     mode: write
+    defer_status: true
     host: "{{ _sni_db.host }}"
     port: "{{ _sni_db.port | int }}"
     database: "{{ _sni_db.database }}"
@@ -20,6 +21,11 @@
     required: "{{ servicenow_insights_db_required | bool }}"
   register: _sni_db_w
   when: _sni_hist.ok | default(false) | bool and not ansible_check_mode
+
+- name: Insights | report database write status
+  site_insights_status:
+    warning: "{{ _sni_db_w.db_warning | default('') }}"
+    failure: "{{ _sni_db_w.db_failure | default('') }}"
 
 - name: Insights | the history
   ansible.builtin.debug:

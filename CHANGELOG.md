@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **ServiceNow ticket insights** now explains invalid month and week settings and reports database errors and missing
+  permissions once on ansible-core 2.16 and newer. Passwords and ticket text stay hidden.
+- **Site portal, AD groups over LDAPS:** a search from the top of the domain no longer stops with "a reference it does not
+  follow" when the domain controller names its own DNS and configuration partitions with `ldaps://`. Any other reference is
+  still refused.
+
 ## 1.210.0 — 2027-01-02
 
 - **Linux - before and after** (`playbooks/linux_before_after.yml`, [docs/BEFORE_AFTER.md](docs/BEFORE_AFTER.md))

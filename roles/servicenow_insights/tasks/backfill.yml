@@ -61,12 +61,18 @@
     msg: "{{ ['WARNING - records cut, these months are incomplete and not written: ' ~ (_sni_bf_cut | join(', '))] + (_sni_bf | servicenow_insights_cut_lines) }}"
   when: _sni_bf_cut | length > 0
 
+- name: Insights backfill | check the first day of the week
+  site_insights_status:
+    failure: "{{ _sni_opts | servicenow_insights_week_error }}"
+  when: not ansible_check_mode and _sni_bf_months | length > 0
+
 # one month at a time: worked out, written, said - a month that fails stops the backfill; run it again, the months
 # already written are replaced
 - name: Insights backfill | each month worked out and written to the report database
   no_log: true
   site_insights_db:
     mode: write
+    defer_status: true
     host: "{{ _sni_db.host }}"
     port: "{{ _sni_db.port | int }}"
     database: "{{ _sni_db.database }}"
@@ -83,6 +89,10 @@
   loop_control:
     loop_var: _sni_bf_month
   register: _sni_bf_w
+
+- name: Insights backfill | report each write failure once
+  site_insights_status:
+    failure: "{{ _sni_bf_w.results | default([]) | selectattr('db_failure', 'defined') | map(attribute='db_failure') | unique | join(' ') }}"
 
 - name: Insights backfill | done
   ansible.builtin.debug:

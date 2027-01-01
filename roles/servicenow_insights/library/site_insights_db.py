@@ -53,11 +53,14 @@ options:
   clear: {description: "act_load: nothing held is given; act_save: everything held of the instance deleted first (servicenow_insights_act_cache_clear).", type: bool, default: false}
   warn: {description: "false: a database not reached is not warned of here (the figures' read warns once, later).", type: bool, default: true}
   warn_tables: {description: "tickets_load, act_load (1.17.0b): warn when the store's three tables are missing and cannot be made.", type: bool, default: true}
+  defer_status: {description: "Return warnings and required failures for the role's next visible task to report.", type: bool, default: false}
 '''
 
 RETURN = r'''
 ok: {description: Reached and done., type: bool}
 error: {description: "Why not ('' = done).", type: str}
+db_warning: {description: "With defer_status, the warning to show once.", type: str}
+db_failure: {description: "With defer_status, the reason the next task must fail.", type: str}
 tls: {description: "The session's TLS version and cipher, or none.", type: str}
 auth: {description: The account's authentication plugin., type: str}
 created: {description: The tables and views were made this run., type: bool}
@@ -786,7 +789,7 @@ def main():
             months=dict(type="int", default=12), metrics=dict(type="list", elements="str", default=[]),
             job=dict(type="str", default=""), required=dict(type="bool", default=False), path=dict(type="path", default=""),
             warn=dict(type="bool", default=True), cache_key=dict(type="str", default=""), clear=dict(type="bool", default=False),
-            warn_tables=dict(type="bool", default=True),
+            warn_tables=dict(type="bool", default=True), defer_status=dict(type="bool", default=False),
         ),
         no_log=True, supports_check_mode=True)
     p = module.params
@@ -796,14 +799,21 @@ def main():
            "run_id": 0, "held": [], "version": "", "account": {}, "objects": {}, "store": {"held": 0, "saved": 0, "pruned": 0},
            "act": {"issues": [], "classes": {}}, "texts": {}, "store_missing": []}
 
+    def report(status, fatal=False):
+        # Only fixed guidance and short_error() output cross the no_log boundary.
+        if p.get("defer_status"):
+            res["db_failure" if fatal else "db_warning"] = status
+        else:
+            module.warn(status)
+            if fatal:
+                module.fail_json(msg=status, **res)
+
     def give_up(msg):
         res["error"] = msg
         if p["required"]:
-            status = "The report database: %s (servicenow_insights_db_required: true)" % msg
-            module.warn(status)
-            module.fail_json(msg=status, **res)
-        if p["warn"]:
-            module.warn("The report database: %s - the report is whole, the history not %s this run (servicenow_insights_db_required: false)" % (
+            report("The report database: %s (servicenow_insights_db_required: true)" % msg, fatal=True)
+        elif p["warn"]:
+            report("The report database: %s - the report is whole, the history not %s this run (servicenow_insights_db_required: false)" % (
                 msg, "read" if p["mode"] in ("read", "check") else "written"))
         module.exit_json(**res)
 
@@ -826,15 +836,15 @@ def main():
         if store["missing"] and res["schema_version"] and p["mode"] in ("tickets_load", "tickets_save", "act_load", "act_save"):
             res["error"] = store_tables_say(store, p["create"] and not module.check_mode)
             if p["warn_tables"] and p["mode"] in ("tickets_load", "act_load"):
-                module.warn("The report database: %s." % res["error"])
+                report("The report database: %s." % res["error"])
             res["changed"] = res["created"]
             module.exit_json(**res)
         if p["mode"] == "write":
             res.update(write(conn, p))
             if res.get("portal_error") and p["warn"]:
-                module.warn("The report database: portal snapshot skipped (%s). Grant CREATE, ALTER, INDEX on the "
-                            "database to the writer or apply the SQL in docs/REPORT_DATABASE.md (Portal upgrade)." %
-                            res["portal_error"])
+                report("The report database: portal snapshot skipped (%s). Grant CREATE, ALTER, INDEX on the "
+                       "database to the writer or apply the SQL in docs/REPORT_DATABASE.md (Portal upgrade)." %
+                       res["portal_error"])
         elif p["mode"] == "tickets_save":
             res.update(tickets_save(conn, p))
         elif p["mode"] == "tickets_load":

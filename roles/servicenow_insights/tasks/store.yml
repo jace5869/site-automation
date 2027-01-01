@@ -43,6 +43,7 @@
       no_log: true
       site_insights_db:
         mode: tickets_load
+        defer_status: true
         host: "{{ _sni_db.host }}"
         port: "{{ _sni_db.port | int }}"
         database: "{{ _sni_db.database }}"
@@ -60,6 +61,11 @@
       register: _sni_store_held
       check_mode: false         # only reads (in Check, nothing is made)
       when: _sni_db.host | length > 0
+
+    - name: Insights | ticket store load status
+      site_insights_status:
+        warning: "{{ _sni_store_held.db_warning | default('') }}"
+        failure: "{{ _sni_store_held.db_failure | default('') }}"
 
     - name: Insights | the ticket store on this run
       ansible.builtin.set_fact:

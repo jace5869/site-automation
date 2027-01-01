@@ -1634,6 +1634,29 @@ def period_bounds(since, until, prev, tz, opts=None):
     return period_plan(since, until, prev, tz, opts)[0]
 
 
+def _week_start(o):
+    day = str(o.get("week_start") or "mon").strip().lower()
+    if day[:3] not in WEEKDAYS:
+        label = day if re.fullmatch("[a-z]{1,9}", day) else "the value"
+        raise ValueError("servicenow_insights_week_start: %s is not a day (mon ... sun)" % label)
+    return WEEKDAYS.index(day[:3])
+
+
+def _period_views(o):
+    off = (False, "false", "False", 0)
+    return o.get("page_periods", True) not in off, org_is_map(o) and o.get("custom_view", True) not in off
+
+
+def servicenow_insights_week_error(o, portal=False):
+    """Only the period bar, the map's custom view and the portal use the week start."""
+    if portal or any(_period_views(o)):
+        try:
+            _week_start(o)
+        except ValueError as exc:
+            return str(exc)
+    return ""
+
+
 def period_plan(since, until, prev, tz, opts=None):
     """The Custom view's periods (1.10.0; any Nm and Nw since 1.16.0): calendar months and Mon-Sun weeks, not rolling
     days. -> ([{name, label, kind, n, title, a, b, ca, cb, ctitle}] as datetimes, [{name, why}] left out). prev: where the
@@ -1646,10 +1669,7 @@ def period_plan(since, until, prev, tz, opts=None):
     that does not fit is left out: why 'window' (longer than the window) or 'before' (the period before not in the rows)."""
     o = opts or {}
     names = [str(x).strip().lower() for x in name_list(o.get("periods") or list(PERIODS))]
-    wk = str(o.get("week_start") or "mon").strip().lower()[:3]
-    if wk not in WEEKDAYS:
-        raise ValueError("servicenow_insights_week_start: %s is not a day (mon ... sun)" % o.get("week_start"))
-    ws = WEEKDAYS.index(wk)
+    ws = _week_start(o)
     end = until.astimezone(tz)
     last = (until - datetime.timedelta(seconds=1)).astimezone(tz).date()
     at_mid = end.time() == datetime.time(0)
@@ -3036,9 +3056,9 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None, *, projection
     # from the window before's start while it is read, and from the window's start for a page whose rows do not fit
     mx = int(_o(o, "custom_view_max_rows", 30000))
     gl = sorted([g for g in seen_groups], key=_nat) + ([""] if any(not it.get("group") for it in items) else [])
-    page_periods = o.get("page_periods", True) not in (False, "false", "False", 0)
+    page_periods, custom_view = _period_views(o)
     rows_full = custom_rows(items, since, until, gl, o, prev if prev < since else since, tz, bh_spec) if (
-        not fixed and (page_periods or (org_is_map(o) and o.get("custom_view", True) not in (False, "false", "False", 0)))) else None
+        not fixed and (page_periods or custom_view)) else None
     _win = []
 
     def rows_win():
@@ -3084,7 +3104,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None, *, projection
         scopes["all"]["side"] = {"kind": "Sites", "rows": [side_row(nd["key"]) for nd in org]}
         scopes["all"]["teams_under"] = list(teams)
         scopes["all"]["teams"] = [side_row(t) for t in sorted(teams, key=_nat)]
-        if o.get("custom_view", True) not in (False, "false", "False", 0) and not fixed:
+        if custom_view and not fixed:
             # the periods' compare needs the window before's tickets too: carried while they fit, else the window only
             data = rows_full if rows_full["n"] <= mx or not prev < since else rows_win()
             if data is not rows_full:
@@ -4886,6 +4906,7 @@ class FilterModule(object):
                 "servicenow_insights_fix_task": servicenow_insights_fix_task, "servicenow_insights_fix_merge": servicenow_insights_fix_merge,
                 "servicenow_insights_teams": servicenow_insights_teams, "servicenow_insights_model": servicenow_insights_model,
                 "servicenow_insights_prefix_errors": servicenow_insights_prefix_errors,
+                "servicenow_insights_week_error": servicenow_insights_week_error,
                 "servicenow_insights_vip_errors": servicenow_insights_vip_errors,
                 # 1.59.0: about to breach
                 "servicenow_insights_breach_horizon": servicenow_insights_breach_horizon,
