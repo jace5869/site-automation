@@ -1327,12 +1327,12 @@ File: `roles/incident_docs/defaults/main.yml`
 
 File: `roles/linux_before_after/defaults/main.yml`
 
-> LINUX - BEFORE AND AFTER (playbooks/linux_before_after.yml, docs/BEFORE_AFTER.md): take a Before snapshot on each Linux host before a change, then an After snapshot afterwards to see what is new, gone, changed, or could not be compared across packages, services, listening ports, mounts and local accounts. Snapshots stay on each server in a root-only directory.
+> LINUX - BEFORE AND AFTER (playbooks/linux_before_after.yml, docs/BEFORE_AFTER.md): take a Before snapshot on each Linux host before a change, then an After snapshot afterwards to see what is new, gone, changed, or could not be compared across packages, services, listening ports, mounts and local accounts. Snapshots and full JSON/CSV results stay on each server in a root-only directory.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `before_after_step` | `before` | Which step to run: before (take and keep a Before snapshot) or after (take an After snapshot and compare it with the newest Before snapshot on each server). |
-| `before_after_dir` | `/var/lib/site-automation/before-after` | Root-only directory on each server where Before and After snapshot JSON files are stored. |
+| `before_after_dir` | `/var/lib/site-automation/before-after` | Root-only directory below /var/lib/site-automation/ where snapshots and full JSON/CSV results are stored. |
 | `before_after_timeout` | `30` | Seconds each snapshot command (rpm, systemctl, ss) may run before timing out. |
 
 ## log_analysis

@@ -9,6 +9,7 @@ import argparse
 import csv
 import datetime
 import io
+import ipaddress
 import json
 import os
 import re
@@ -20,7 +21,9 @@ import sys
 
 SCHEMA_VERSION = 1
 DEFAULT_TIMEOUT = 30
+BASE_SNAPSHOT_DIR = "/var/lib/site-automation"
 TOPICS = ("packages", "services", "ports", "mounts", "accounts")
+COMPARE_TOPICS = ("services", "ports", "accounts", "mounts", "packages")
 VALID_STATUSES = ("ok", "incomplete", "unavailable")
 
 # Kernel pseudo-filesystems and ephemeral user/container FUSE types that
@@ -74,58 +77,121 @@ _MOUNT_OCTAL_MAP = {
     "012": "\n",
     "134": "\\",
 }
+_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
+_ASCII_DIGITS_RE = re.compile(rb"^[0-9]+$")
 _CSV_DANGEROUS_START = ("=", "+", "-", "@", "\t", "\r", "\n")
-_CSV_DANGEROUS_STRIPPED = ("=", "+", "-", "@")
+_CSV_LINE_FORMULA_RE = re.compile(r"^[\s\x00-\x1f\x7f-\x9f]*[=+\-@]")
 
 
 class SnapshotError(Exception):
     """Expected operational error reported as one line on stderr (exit 2)."""
 
 
+def _clean_utf8(text):
+    """Ensure text is valid UTF-8 without lone surrogates."""
+    return str(text).encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _safe_text(text):
+    """Escape all control characters so none are ever printed raw."""
+    cleaned = _clean_utf8(text)
+    out = []
+    for ch in cleaned:
+        code = ord(ch)
+        if code < 0x20 or (0x7F <= code <= 0x9F) or code in (0x2028, 0x2029):
+            if ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            elif code < 0x100:
+                out.append("\\x%02x" % code)
+            else:
+                out.append("\\u%04x" % code)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _one_line(text):
+    collapsed = " ".join(_clean_utf8(text).split())
+    return _safe_text(collapsed)
+
+
+def _write_stream(stream, text):
+    """Write UTF-8 text safely even under LC_ALL=C on Python 3.6."""
+    safe = _clean_utf8(text)
+    buf = getattr(stream, "buffer", None)
+    if buf is not None:
+        buf.write(safe.encode("utf-8", errors="replace"))
+        buf.flush()
+    else:
+        try:
+            stream.write(safe)
+        except UnicodeEncodeError:
+            stream.write(safe.encode("ascii", errors="backslashreplace").decode("ascii"))
+        stream.flush()
+
+
 class _OneLineArgumentParser(argparse.ArgumentParser):
     """ArgumentParser that reports CLI mistakes as a single stderr line, exit 2."""
 
     def error(self, message):
-        sys.stderr.write("error: %s\n" % _one_line(message))
+        _write_stream(sys.stderr, "error: %s\n" % _one_line(message))
         sys.exit(2)
-
-
-def _one_line(text):
-    return " ".join(str(text).split())
 
 
 def _utc_now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def get_host_name():
-    """Return the server's full host name without stalling on DNS when already an FQDN."""
+def _split_raw_lines(raw_bytes):
+    """Split raw bytes on LF only, stripping a single trailing CR per line."""
+    lines = []
+    for chunk in raw_bytes.split(b"\n"):
+        if chunk.endswith(b"\r"):
+            chunk = chunk[:-1]
+        lines.append(chunk)
+    return lines
+
+
+def get_host_name(root="/"):
+    """Return the first word of <root>/etc/hostname, else socket.gethostname(). Never DNS."""
+    hostname_path = os.path.join(root, "etc", "hostname")
     try:
-        hn = (socket.gethostname() or "").strip()
+        with open(hostname_path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        raw = b""
+    if raw:
+        for raw_line in _split_raw_lines(raw):
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line or line.startswith("#"):
+                continue
+            words = line.split()
+            if words:
+                return _clean_utf8(words[0])
+    try:
+        hn = _clean_utf8(socket.gethostname() or "").strip()
     except OSError:
         hn = ""
-    if "." in hn and hn.lower() != "localhost.localdomain":
-        return hn
-    try:
-        fqdn = (socket.getfqdn(hn) if hn else socket.getfqdn()).strip()
-    except OSError:
-        fqdn = ""
-    if fqdn and "." in fqdn:
-        hn_is_local = hn.lower().startswith("localhost")
-        fqdn_is_local = fqdn.lower().startswith("localhost")
-        if not fqdn_is_local or hn_is_local:
-            return fqdn
-    return hn or fqdn or "unknown"
+    if hn:
+        words = hn.split()
+        if words:
+            return words[0]
+    return "unknown"
 
 
 def _run_program(program, args, timeout):
     """Locate program on PATH and run without a shell under a time limit.
 
-    Returns (ok, stdout_text, error_note).
+    Returns (ok, stdout_bytes, error_note).
     """
     exe = shutil.which(program)
     if not exe:
-        return False, "", "%s not found on PATH" % program
+        return False, b"", "%s not found on PATH" % program
     env = dict(os.environ)
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
@@ -139,17 +205,16 @@ def _run_program(program, args, timeout):
             env=env,
         )
     except subprocess.TimeoutExpired:
-        return False, "", "%s timed out after %ss" % (program, timeout)
+        return False, b"", "%s timed out after %ss" % (program, timeout)
     except OSError as exc:
-        return False, "", "%s could not be started: %s" % (program, _one_line(exc))
-    stdout = proc.stdout.decode("utf-8", errors="replace")
+        return False, b"", "%s could not be started: %s" % (program, _one_line(exc))
     stderr = proc.stderr.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0:
         first_err = _one_line(stderr.splitlines()[0])[:200] if stderr else ""
         if first_err:
-            return False, "", "%s exited with code %d: %s" % (program, proc.returncode, first_err)
-        return False, "", "%s exited with code %d" % (program, proc.returncode)
-    return True, stdout, ""
+            return False, b"", "%s exited with code %d: %s" % (program, proc.returncode, first_err)
+        return False, b"", "%s exited with code %d" % (program, proc.returncode)
+    return True, proc.stdout, ""
 
 
 def _sorted_dict(mapping):
@@ -157,16 +222,19 @@ def _sorted_dict(mapping):
 
 
 def collect_packages(timeout):
-    ok, out, err = _run_program(
+    ok, out_bytes, err = _run_program(
         "rpm",
         ["-qa", "--qf", r"%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n"],
         timeout,
     )
     if not ok:
         return {"status": "unavailable", "items": {}, "notes": [err]}
+    if not out_bytes.strip():
+        return {"status": "unavailable", "items": {}, "notes": ["rpm returned no output"]}
     items = {}
     bad_lines = 0
-    for line in out.splitlines():
+    for raw_line in _split_raw_lines(out_bytes):
+        line = raw_line.decode("utf-8", errors="replace")
         if not line.strip():
             continue
         parts = line.split("\t")
@@ -190,6 +258,7 @@ def collect_services(timeout):
     notes = []
     sources_ok = 0
     parse_issues = False
+    uf_empty = False
 
     ok_uf, out_uf, err_uf = _run_program(
         "systemctl",
@@ -197,19 +266,24 @@ def collect_services(timeout):
         timeout,
     )
     if ok_uf:
-        sources_ok += 1
-        bad = 0
-        for line in out_uf.splitlines():
-            if not line.strip():
-                continue
-            parts = line.split()
-            if len(parts) < 2:
-                bad += 1
-                continue
-            items["enabled:" + parts[0]] = parts[1]
-        if bad:
-            parse_issues = True
-            notes.append("systemctl list-unit-files had %d unparseable line(s)" % bad)
+        if not out_uf.strip():
+            uf_empty = True
+            notes.append("systemctl list-unit-files returned no output")
+        else:
+            sources_ok += 1
+            bad = 0
+            for raw_line in _split_raw_lines(out_uf):
+                line = raw_line.decode("utf-8", errors="replace")
+                if not line.strip():
+                    continue
+                parts = line.split()
+                if len(parts) < 2:
+                    bad += 1
+                    continue
+                items["enabled:" + parts[0]] = parts[1]
+            if bad:
+                parse_issues = True
+                notes.append("systemctl list-unit-files had %d unparseable line(s)" % bad)
     else:
         notes.append("systemctl list-unit-files failed: %s" % err_uf)
 
@@ -221,7 +295,8 @@ def collect_services(timeout):
     if ok_lu:
         sources_ok += 1
         bad = 0
-        for line in out_lu.splitlines():
+        for raw_line in _split_raw_lines(out_lu):
+            line = raw_line.decode("utf-8", errors="replace")
             if not line.strip():
                 continue
             parts = line.split()
@@ -235,6 +310,8 @@ def collect_services(timeout):
     else:
         notes.append("systemctl list-units failed: %s" % err_lu)
 
+    if uf_empty:
+        return {"status": "unavailable", "items": {}, "notes": notes}
     if sources_ok == 0:
         status = "unavailable"
     elif sources_ok == 2 and not parse_issues:
@@ -248,13 +325,108 @@ def _unescape_ss_name(raw):
     return raw.replace('\\"', '"').replace("\\\\", "\\")
 
 
+def _valid_port(port_str):
+    if port_str == "*":
+        return True
+    if not port_str or not all("0" <= ch <= "9" for ch in port_str):
+        return False
+    return 0 <= int(port_str) <= 65535
+
+
+def _valid_zone(zone_str):
+    if not zone_str:
+        return False
+    for ch in zone_str:
+        code = ord(ch)
+        if code <= 0x20 or code == 0x7F or ch in "[]%":
+            return False
+    return True
+
+
+def _format_ipv6(ip_str):
+    addr = ipaddress.IPv6Address(ip_str)
+    if addr.ipv4_mapped is not None:
+        return ip_str.lower()
+    return addr.compressed
+
+
+def _parse_ss_addr(addr_part):
+    """Parse and canonicalize an ss address (IPv4, IPv6 with optional zone, or *)."""
+    if not addr_part:
+        return None
+    if addr_part == "*":
+        return "*"
+    if addr_part.startswith("*%"):
+        zone = addr_part[2:]
+        return addr_part if _valid_zone(zone) else None
+    if addr_part.startswith("["):
+        close = addr_part.find("]")
+        if close < 2:
+            return None
+        inside = addr_part[1:close]
+        rest = addr_part[close + 1:]
+        if rest:
+            if not rest.startswith("%") or "%" in inside:
+                return None
+            zone = rest[1:]
+            if not _valid_zone(zone):
+                return None
+            ip_str = inside
+        elif "%" in inside:
+            ip_str, _, zone = inside.partition("%")
+            if not _valid_zone(zone):
+                return None
+        else:
+            ip_str, zone = inside, ""
+        try:
+            fmt_ip = _format_ipv6(ip_str)
+        except ValueError:
+            return None
+        return "[%s]%s" % (fmt_ip, ("%" + zone) if zone else "")
+
+    if "%" in addr_part:
+        host_part, _, zone = addr_part.partition("%")
+        if not _valid_zone(zone):
+            return None
+    else:
+        host_part, zone = addr_part, ""
+
+    try:
+        ip4 = ipaddress.IPv4Address(host_part)
+        return "%s%s" % (str(ip4), ("%" + zone) if zone else "")
+    except ValueError:
+        pass
+
+    try:
+        fmt_ip = _format_ipv6(host_part)
+        return "[%s]%s" % (fmt_ip, ("%" + zone) if zone else "")
+    except ValueError:
+        return None
+
+
+def _normalize_ss_local(raw):
+    """Normalize ss Local Address:Port including zoned IPv6 and plain * addresses."""
+    if not raw:
+        return None
+    if raw == "*":
+        return "*"
+    if ":" in raw:
+        addr_part, _, port_part = raw.rpartition(":")
+        if _valid_port(port_part):
+            norm_addr = _parse_ss_addr(addr_part)
+            if norm_addr is not None:
+                return "%s:%s" % (norm_addr, port_part)
+    return _parse_ss_addr(raw)
+
+
 def collect_ports(timeout):
-    ok, out, err = _run_program("ss", ["-H", "-l", "-t", "-u", "-n", "-p"], timeout)
+    ok, out_bytes, err = _run_program("ss", ["-H", "-l", "-t", "-u", "-n", "-p"], timeout)
     if not ok:
         return {"status": "unavailable", "items": {}, "notes": [err]}
     by_key = {}
     bad_lines = 0
-    for line in out.splitlines():
+    for raw_line in _split_raw_lines(out_bytes):
+        line = raw_line.decode("utf-8", errors="replace")
         if not line.strip():
             continue
         parts = line.split(None, 6)
@@ -265,7 +437,10 @@ def collect_ports(timeout):
         if proto not in ("tcp", "udp"):
             bad_lines += 1
             continue
-        local_addr = parts[4]
+        local_addr = _normalize_ss_local(parts[4])
+        if local_addr is None:
+            bad_lines += 1
+            continue
         key = "%s %s" % (proto, local_addr)
         names = by_key.setdefault(key, set())
         if len(parts) == 7:
@@ -296,8 +471,8 @@ def _is_excluded_mount(mountpoint, fstype):
 def collect_mounts(root):
     mounts_path = os.path.join(root, "proc", "self", "mounts")
     try:
-        with open(mounts_path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(mounts_path, "rb") as fh:
+            raw = fh.read()
     except OSError as exc:
         return {
             "status": "unavailable",
@@ -306,7 +481,8 @@ def collect_mounts(root):
         }
     items = {}
     bad_lines = 0
-    for line in lines:
+    for raw_line in _split_raw_lines(raw):
+        line = raw_line.decode("utf-8", errors="replace")
         if not line.strip():
             continue
         parts = line.split()
@@ -327,27 +503,28 @@ def collect_mounts(root):
     return {"status": status, "items": _sorted_dict(items), "notes": notes}
 
 
-def _read_account_file(path, prefix, items):
-    """Read /etc/passwd or /etc/group, keeping only <prefix>:<name> -> integer id."""
+def _read_account_file(path, prefix, items_lists):
+    """Read /etc/passwd or /etc/group, keeping only <prefix>:<name> -> integer id(s)."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(path, "rb") as fh:
+            raw = fh.read()
     except OSError as exc:
         return False, 0, "could not read %s: %s" % (path, _one_line(exc))
     bad = 0
-    for line in lines:
-        if not line.strip():
+    for raw_line in _split_raw_lines(raw):
+        if not raw_line.strip():
             continue
-        parts = line.split(":")
-        if len(parts) < 3 or not parts[0] or not parts[2].isdigit():
+        parts = raw_line.split(b":")
+        if len(parts) < 3 or not parts[0] or not _ASCII_DIGITS_RE.match(parts[2]):
             bad += 1
             continue
-        items[prefix + parts[0]] = int(parts[2])
+        name = parts[0].decode("utf-8", errors="replace")
+        items_lists.setdefault(prefix + name, []).append(int(parts[2]))
     return True, bad, ""
 
 
 def collect_accounts(root):
-    items = {}
+    items_lists = {}
     notes = []
     sources_ok = 0
     parse_issues = False
@@ -357,7 +534,7 @@ def collect_accounts(root):
         (("etc", "group"), "group:", "/etc/group"),
     ):
         path = os.path.join(root, *rel_parts)
-        ok, bad, err = _read_account_file(path, prefix, items)
+        ok, bad, err = _read_account_file(path, prefix, items_lists)
         if ok:
             sources_ok += 1
             if bad:
@@ -367,19 +544,24 @@ def collect_accounts(root):
         else:
             notes.append(err)
 
+    items = {}
+    for key in sorted(items_lists):
+        nums = items_lists[key]
+        items[key] = nums[0] if len(nums) == 1 else nums
+
     if sources_ok == 0:
         status = "unavailable"
     elif sources_ok == 2 and not parse_issues:
         status = "ok"
     else:
         status = "incomplete"
-    return {"status": status, "items": _sorted_dict(items), "notes": notes}
+    return {"status": status, "items": items, "notes": notes}
 
 
 def take_snapshot(root="/", timeout=DEFAULT_TIMEOUT):
     return {
         "schema": SCHEMA_VERSION,
-        "host": get_host_name(),
+        "host": get_host_name(root=root),
         "taken": _utc_now(),
         "topics": {
             "packages": collect_packages(timeout),
@@ -391,8 +573,21 @@ def take_snapshot(root="/", timeout=DEFAULT_TIMEOUT):
     }
 
 
-def _check_output_path(path):
-    """Validate an output path: non-empty, existing parent dir, never a symlink or directory."""
+def _same_path_or_file(path_a, path_b):
+    abs_a = os.path.abspath(path_a)
+    abs_b = os.path.abspath(path_b)
+    if abs_a == abs_b:
+        return True
+    if os.path.realpath(abs_a) == os.path.realpath(abs_b):
+        return True
+    try:
+        return os.path.samefile(abs_a, abs_b)
+    except OSError:
+        return False
+
+
+def _check_output_path(path, forbidden_inputs=()):
+    """Validate an output path: never overwrite input files, symlinks, devices, pipes, or dirs."""
     if not path or not str(path).strip():
         raise SnapshotError("output file path is empty")
     if path.endswith(os.sep) or (os.altsep and path.endswith(os.altsep)):
@@ -404,19 +599,29 @@ def _check_output_path(path):
     try:
         st = os.lstat(abs_path)
     except FileNotFoundError:
-        return abs_path
+        st = None
     except OSError as exc:
         raise SnapshotError("cannot inspect output path %s: %s" % (path, _one_line(exc)))
-    if stat.S_ISLNK(st.st_mode):
-        raise SnapshotError("refusing to write through symbolic link: %s" % path)
-    if not stat.S_ISREG(st.st_mode):
-        raise SnapshotError("refusing to overwrite non-regular file: %s" % path)
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise SnapshotError("refusing to write through symbolic link: %s" % path)
+        if stat.S_ISDIR(st.st_mode):
+            raise SnapshotError("refusing to overwrite directory: %s" % path)
+        if stat.S_ISFIFO(st.st_mode):
+            raise SnapshotError("refusing to overwrite pipe: %s" % path)
+        if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+            raise SnapshotError("refusing to overwrite device: %s" % path)
+        if not stat.S_ISREG(st.st_mode):
+            raise SnapshotError("refusing to overwrite non-regular file: %s" % path)
+    for inp in forbidden_inputs:
+        if inp and _same_path_or_file(abs_path, inp):
+            raise SnapshotError("refusing to overwrite input file: %s" % path)
     return abs_path
 
 
-def write_file_atomic_0600(path, data_bytes):
-    """Write data_bytes completely or not at all with mode 0600, refusing symlinks at path."""
-    abs_path = _check_output_path(path)
+def write_file_atomic_0600(path, data_bytes, forbidden_inputs=()):
+    """Write data_bytes completely or not at all with mode 0600, refusing symlinks/devices/pipes/inputs."""
+    abs_path = _check_output_path(path, forbidden_inputs=forbidden_inputs)
     parent = os.path.dirname(abs_path)
     base = os.path.basename(abs_path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -445,8 +650,8 @@ def write_file_atomic_0600(path, data_bytes):
         os.fsync(fd)
         os.close(fd)
         fd = None
-        # Re-check right before atomic replace so a symlink placed at FILE is refused.
-        _check_output_path(abs_path)
+        # Re-check right before atomic replace so a symlink/pipe/device placed at FILE is refused.
+        _check_output_path(abs_path, forbidden_inputs=forbidden_inputs)
         os.replace(tmp_path, abs_path)
         tmp_path = None
     except SnapshotError:
@@ -466,8 +671,56 @@ def write_file_atomic_0600(path, data_bytes):
                 pass
 
 
+def _reject_json_constant(token):
+    raise ValueError("invalid JSON constant %r" % token)
+
+
+def _validate_topic_item(tname, key, val, label, path):
+    if type(key) is not str or not key.strip():
+        raise SnapshotError("%s snapshot %s topic %r has invalid item key" % (label, path, tname))
+    if tname == "packages":
+        if type(val) is not list or not val or any(type(x) is not str or not x.strip() for x in val):
+            raise SnapshotError(
+                "%s snapshot %s topic %r item %r must be a non-empty list of strings"
+                % (label, path, tname, key)
+            )
+    elif tname == "services":
+        if type(val) is not str or not val.strip():
+            raise SnapshotError(
+                "%s snapshot %s topic %r item %r must be a non-empty string"
+                % (label, path, tname, key)
+            )
+    elif tname == "ports":
+        if type(val) is not list or any(type(x) is not str for x in val):
+            raise SnapshotError(
+                "%s snapshot %s topic %r item %r must be a list of strings"
+                % (label, path, tname, key)
+            )
+    elif tname == "mounts":
+        if type(val) is not str or not val.strip():
+            raise SnapshotError(
+                "%s snapshot %s topic %r item %r must be a non-empty string"
+                % (label, path, tname, key)
+            )
+    elif tname == "accounts":
+        if type(val) is int and val >= 0:
+            return
+        if type(val) is list and val and all(type(x) is int and x >= 0 for x in val):
+            return
+        raise SnapshotError(
+            "%s snapshot %s topic %r item %r must be a non-negative integer or list of non-negative integers"
+            % (label, path, tname, key)
+        )
+
+
 def load_snapshot(path, label):
     """Load and strictly validate a schema-1 snapshot file."""
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        raise SnapshotError("cannot read %s snapshot %s: %s" % (label, path, _one_line(exc)))
+    if not stat.S_ISREG(st.st_mode):
+        raise SnapshotError("%s snapshot %s is not a regular file" % (label, path))
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = fh.read()
@@ -476,11 +729,17 @@ def load_snapshot(path, label):
     except UnicodeDecodeError as exc:
         raise SnapshotError("%s snapshot %s is not valid UTF-8: %s" % (label, path, _one_line(exc)))
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, parse_constant=_reject_json_constant)
     except ValueError as exc:
         raise SnapshotError("%s snapshot %s is not valid JSON: %s" % (label, path, _one_line(exc)))
-    if not isinstance(data, dict):
+    if type(data) is not dict:
         raise SnapshotError("%s snapshot %s is not a snapshot object" % (label, path))
+    expected_top = {"schema", "host", "taken", "topics"}
+    extra_top = set(data.keys()) - expected_top
+    if extra_top:
+        raise SnapshotError(
+            "%s snapshot %s has unexpected key(s): %s" % (label, path, ", ".join(sorted(extra_top)))
+        )
     schema = data.get("schema")
     if type(schema) is not int:
         raise SnapshotError("%s snapshot %s is missing integer schema version" % (label, path))
@@ -490,29 +749,41 @@ def load_snapshot(path, label):
             % (label, path, schema, SCHEMA_VERSION)
         )
     host = data.get("host")
-    if not isinstance(host, str) or not host.strip():
-        raise SnapshotError("%s snapshot %s is missing host name" % (label, path))
+    if type(host) is not str or not host.strip() or "\n" in host or "\r" in host:
+        raise SnapshotError("%s snapshot %s has invalid host name" % (label, path))
     taken = data.get("taken")
-    if not isinstance(taken, str) or not taken.strip():
-        raise SnapshotError("%s snapshot %s is missing taken timestamp" % (label, path))
+    if type(taken) is not str or not _TIMESTAMP_RE.match(taken):
+        raise SnapshotError("%s snapshot %s has invalid taken timestamp" % (label, path))
+    try:
+        datetime.datetime.strptime(taken, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise SnapshotError("%s snapshot %s has invalid taken timestamp" % (label, path))
     topics = data.get("topics")
-    if not isinstance(topics, dict) or not topics:
+    if type(topics) is not dict or not topics:
         raise SnapshotError("%s snapshot %s is missing topics" % (label, path))
+    expected_topic_keys = {"status", "items", "notes"}
     for tname, tdata in topics.items():
-        if not isinstance(tname, str) or not tname.strip():
-            raise SnapshotError("%s snapshot %s has an invalid topic name" % (label, path))
-        if not isinstance(tdata, dict):
+        if type(tname) is not str or tname not in TOPICS:
+            raise SnapshotError("%s snapshot %s has invalid topic name %r" % (label, path, tname))
+        if type(tdata) is not dict:
             raise SnapshotError("%s snapshot %s topic %r is not an object" % (label, path, tname))
-        if tdata.get("status") not in VALID_STATUSES:
+        if set(tdata.keys()) != expected_topic_keys:
             raise SnapshotError(
-                "%s snapshot %s topic %r has invalid status %r"
-                % (label, path, tname, tdata.get("status"))
+                "%s snapshot %s topic %r must have keys status, items, notes" % (label, path, tname)
             )
-        if not isinstance(tdata.get("items"), dict):
+        status = tdata["status"]
+        if type(status) is not str or status not in VALID_STATUSES:
+            raise SnapshotError(
+                "%s snapshot %s topic %r has invalid status %r" % (label, path, tname, status)
+            )
+        items = tdata["items"]
+        if type(items) is not dict:
             raise SnapshotError("%s snapshot %s topic %r items must be an object" % (label, path, tname))
-        notes = tdata.get("notes")
-        if not isinstance(notes, list) or any(not isinstance(n, str) for n in notes):
+        notes = tdata["notes"]
+        if type(notes) is not list or any(type(n) is not str for n in notes):
             raise SnapshotError("%s snapshot %s topic %r notes must be a list of strings" % (label, path, tname))
+        for key, val in items.items():
+            _validate_topic_item(tname, key, val, label, path)
     return data
 
 
@@ -529,7 +800,7 @@ def _side_reason(side_label, topic_data):
 
 
 def compare_snapshots(before, after, other_host=False):
-    """Compare two validated snapshots.
+    """Compare two validated snapshots in COMPARE_TOPICS order.
 
     Returns dict with differences, not_compared (list of strings),
     not_compared_rows (list of structured dicts for CSV), and compared_topics.
@@ -541,15 +812,13 @@ def compare_snapshots(before, after, other_host=False):
         )
     b_topics = before["topics"]
     a_topics = after["topics"]
-    extra = sorted((set(b_topics.keys()) | set(a_topics.keys())) - set(TOPICS))
-    ordered_topics = list(TOPICS) + [t for t in extra if t not in TOPICS]
 
     differences = []
     not_compared = []
     not_compared_rows = []
     compared_topics = []
 
-    for topic in ordered_topics:
+    for topic in COMPARE_TOPICS:
         bt = b_topics.get(topic)
         at = a_topics.get(topic)
         b_why = _side_reason("before", bt)
@@ -616,6 +885,20 @@ def _format_value(val):
     return str(val)
 
 
+def _csv_needs_quote(text):
+    if not text:
+        return False
+    if text[0] in _CSV_DANGEROUS_START:
+        return True
+    if _CSV_LINE_FORMULA_RE.match(text):
+        return True
+    if "\n" in text or "\r" in text:
+        for line in re.split(r"[\r\n]+", text):
+            if _CSV_LINE_FORMULA_RE.match(line):
+                return True
+    return False
+
+
 def _csv_value(val):
     if val is None:
         return ""
@@ -623,52 +906,62 @@ def _csv_value(val):
         text = ", ".join(str(x) for x in val)
     else:
         text = str(val)
-    if text and (text[0] in _CSV_DANGEROUS_START or text.lstrip().startswith(_CSV_DANGEROUS_STRIPPED)):
+    if _csv_needs_quote(text):
         return "'" + text
     return text
 
 
-def format_compare_text(before, after, result):
-    """Render plain-word comparison lines without ever implying uncompared topics matched."""
+def format_compare_lines(before, after, result, max_per_topic=0):
+    """Render plain-word comparison lines, safe against control characters.
+
+    Not-compared topics are always shown above entries. Topics appear in
+    COMPARE_TOPICS order with new/gone/changed counts and optional per-topic cap.
+    """
     lines = []
+    b_host = _safe_text(before["host"])
+    a_host = _safe_text(after["host"])
+    b_taken = _safe_text(before["taken"])
+    a_taken = _safe_text(after["taken"])
     if before["host"] == after["host"]:
-        lines.append("Host: %s (%s -> %s)" % (before["host"], before["taken"], after["taken"]))
+        lines.append("Host: %s (%s -> %s)" % (b_host, b_taken, a_taken))
     else:
-        lines.append(
-            "Hosts: %s (%s) -> %s (%s)"
-            % (before["host"], before["taken"], after["host"], after["taken"])
-        )
+        lines.append("Hosts: %s (%s) -> %s (%s)" % (b_host, b_taken, a_host, a_taken))
 
     diffs = result["differences"]
     not_compared = result["not_compared"]
     compared = result["compared_topics"]
 
+    if not_compared:
+        lines.append("Not compared:")
+        for item in not_compared:
+            lines.append("  %s" % _safe_text(item))
+
     if diffs:
         by_topic = {}
-        topic_order = []
         for row in diffs:
-            t = row["topic"]
-            if t not in by_topic:
-                by_topic[t] = []
-                topic_order.append(t)
-            by_topic[t].append(row)
-        for topic in topic_order:
-            lines.append("%s:" % topic)
-            for row in by_topic[topic]:
+            by_topic.setdefault(row["topic"], []).append(row)
+        for topic in compared:
+            rows = by_topic.get(topic, [])
+            t_new = sum(1 for r in rows if r["change"] == "new")
+            t_gone = sum(1 for r in rows if r["change"] == "gone")
+            t_chg = sum(1 for r in rows if r["change"] == "changed")
+            lines.append("%s: %d new, %d gone, %d changed" % (topic, t_new, t_gone, t_chg))
+            shown = rows[:max_per_topic] if max_per_topic > 0 else rows
+            for row in shown:
                 chg = row["change"]
+                key = _safe_text(row["key"])
                 if chg == "new":
-                    lines.append("  new     %s: %s" % (row["key"], _format_value(row["after"])))
+                    lines.append("  new     %s: %s" % (key, _safe_text(_format_value(row["after"]))))
                 elif chg == "gone":
-                    lines.append("  gone    %s: %s" % (row["key"], _format_value(row["before"])))
+                    lines.append("  gone    %s: %s" % (key, _safe_text(_format_value(row["before"]))))
                 else:
                     lines.append(
                         "  changed %s: %s -> %s"
-                        % (row["key"], _format_value(row["before"]), _format_value(row["after"]))
+                        % (key, _safe_text(_format_value(row["before"])), _safe_text(_format_value(row["after"])))
                     )
-        if not_compared:
-            lines.append("Not compared:")
-            for item in not_compared:
-                lines.append("  %s" % item)
+            if max_per_topic > 0 and len(rows) > max_per_topic:
+                lines.append("  and %d more" % (len(rows) - max_per_topic))
+
         n_new = sum(1 for r in diffs if r["change"] == "new")
         n_gone = sum(1 for r in diffs if r["change"] == "gone")
         n_chg = sum(1 for r in diffs if r["change"] == "changed")
@@ -687,15 +980,16 @@ def format_compare_text(before, after, result):
             lines.append("Compared topics (%s): no differences." % ", ".join(compared))
         else:
             lines.append("No topics could be compared.")
-        lines.append("Not compared:")
-        for item in not_compared:
-            lines.append("  %s" % item)
     else:
         lines.append(
             "No differences across all %d topics (%s)." % (len(compared), ", ".join(compared))
         )
 
-    return "\n".join(lines) + "\n"
+    return lines
+
+
+def format_compare_text(before, after, result, max_per_topic=0):
+    return "\n".join(format_compare_lines(before, after, result, max_per_topic=max_per_topic)) + "\n"
 
 
 def render_csv_bytes(result):
@@ -721,6 +1015,226 @@ def render_csv_bytes(result):
     return buf.getvalue().encode("utf-8")
 
 
+def _validate_snapshot_dir_string(raw_dir):
+    """Validate that raw_dir is strictly below BASE_SNAPSHOT_DIR with no '..' or bad parts."""
+    if not isinstance(raw_dir, str):
+        raise SnapshotError("snapshot directory must be a path below %s/" % BASE_SNAPSHOT_DIR)
+    cleaned = raw_dir.strip().rstrip("/")
+    prefix = BASE_SNAPSHOT_DIR + "/"
+    if not cleaned.startswith(prefix) or ".." in cleaned:
+        raise SnapshotError(
+            "refusing snapshot directory %r: must be below %s/ with no '..'"
+            % (raw_dir, BASE_SNAPSHOT_DIR)
+        )
+    rel = cleaned[len(prefix):]
+    if not rel:
+        raise SnapshotError("refusing snapshot directory %r: must be below %s/" % (raw_dir, BASE_SNAPSHOT_DIR))
+    parts = rel.split("/")
+    for seg in parts:
+        if not seg or seg in (".", "..") or not _SAFE_SEGMENT_RE.match(seg):
+            raise SnapshotError("refusing snapshot directory %r: invalid path segment %r" % (raw_dir, seg))
+    return cleaned
+
+
+def _path_prefixes(abs_path):
+    """Yield every non-root prefix from '/' down to abs_path."""
+    parts = [p for p in abs_path.split("/") if p]
+    cur = ""
+    for part in parts:
+        cur = cur + "/" + part
+        yield cur
+
+
+def _check_no_symlinks_in_dir_path(target_dir):
+    """Refuse if any existing component of target_dir is a symbolic link or non-directory."""
+    for prefix in _path_prefixes(target_dir):
+        try:
+            st = os.lstat(prefix)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise SnapshotError("cannot inspect snapshot path %s: %s" % (prefix, _one_line(exc)))
+        if stat.S_ISLNK(st.st_mode):
+            raise SnapshotError("refusing snapshot path with symbolic link: %s" % prefix)
+        if not stat.S_ISDIR(st.st_mode):
+            raise SnapshotError("refusing snapshot path (not a directory): %s" % prefix)
+
+
+def _ensure_snapshot_dir(target_dir):
+    """Create missing directories along target_dir without ever changing an existing dir's mode."""
+    _check_no_symlinks_in_dir_path(target_dir)
+    for prefix in _path_prefixes(target_dir):
+        try:
+            st = os.lstat(prefix)
+            if stat.S_ISLNK(st.st_mode):
+                raise SnapshotError("refusing snapshot path with symbolic link: %s" % prefix)
+            if not stat.S_ISDIR(st.st_mode):
+                raise SnapshotError("refusing snapshot path (not a directory): %s" % prefix)
+            continue
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise SnapshotError("cannot inspect snapshot path %s: %s" % (prefix, _one_line(exc)))
+
+        is_ours = prefix.startswith(BASE_SNAPSHOT_DIR + "/")
+        if not is_ours and prefix != BASE_SNAPSHOT_DIR:
+            raise SnapshotError("parent directory does not exist: %s" % prefix)
+        mode = 0o700 if is_ours else 0o755
+        old_umask = os.umask(0o077 if is_ours else 0o022)
+        try:
+            os.mkdir(prefix, mode)
+        except FileExistsError:
+            st = os.lstat(prefix)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                raise SnapshotError("refusing snapshot path: %s" % prefix)
+        except OSError as exc:
+            raise SnapshotError("cannot create directory %s: %s" % (prefix, _one_line(exc)))
+        finally:
+            os.umask(old_umask)
+
+
+def _list_before_snapshots(snap_dir):
+    """Return regular before-*.json snapshot paths sorted oldest to newest."""
+    try:
+        entries = os.listdir(snap_dir)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise SnapshotError("cannot list snapshot directory %s: %s" % (snap_dir, _one_line(exc)))
+    found = []
+    for name in entries:
+        if not (name.startswith("before-") and name.endswith(".json")):
+            continue
+        full = os.path.join(snap_dir, name)
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        found.append((st.st_mtime_ns, name, full))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
+
+
+def _unique_stamp(snap_dir, prefixes):
+    base = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S-%fZ")
+    cand = base
+    idx = 0
+    while True:
+        clash = False
+        for pfx, ext in prefixes:
+            if os.path.lexists(os.path.join(snap_dir, "%s%s%s" % (pfx, cand, ext))):
+                clash = True
+                break
+        if not clash:
+            return cand
+        idx += 1
+        cand = "%s-%d" % (base, idx)
+
+
+def run_job(step, snap_dir, timeout, host_label, check=False, root="/", max_per_topic=10):
+    """Execute one Ansible job step on the server. Returns (changed, lines)."""
+    if step not in ("before", "after"):
+        raise SnapshotError("before_after_step must be 'before' or 'after' (got %r)" % step)
+    clean_dir = _validate_snapshot_dir_string(snap_dir)
+    _check_no_symlinks_in_dir_path(clean_dir)
+
+    label = _safe_text(host_label or get_host_name(root=root))
+    safe_dir = _safe_text(clean_dir)
+    before_files = _list_before_snapshots(clean_dir)
+    newest_before = before_files[-1] if before_files else None
+
+    if step == "after" and newest_before is None:
+        return False, [
+            "%s: No Before snapshot found in %s. Nothing written; run with before_after_step=before first."
+            % (label, safe_dir)
+        ]
+
+    if check:
+        if step == "before":
+            return False, [
+                "%s (check mode): would save a Before snapshot in %s (%d existing Before snapshot(s) kept). Nothing written."
+                % (label, safe_dir, len(before_files))
+            ]
+        return False, [
+            "%s (check mode): would save an After snapshot in %s and compare with %s. Nothing written."
+            % (label, safe_dir, _safe_text(newest_before))
+        ]
+
+    if step == "before":
+        _ensure_snapshot_dir(clean_dir)
+        stamp = _unique_stamp(clean_dir, (("before-", ".json"),))
+        out_path = os.path.join(clean_dir, "before-%s.json" % stamp)
+        snap = take_snapshot(root=root, timeout=timeout)
+        payload = (json.dumps(snap, indent=2, sort_keys=False) + "\n").encode("utf-8")
+        write_file_atomic_0600(out_path, payload, forbidden_inputs=_take_input_paths(root))
+        lines = [
+            "%s: Before snapshot saved to %s (%d Before snapshot(s) in %s)."
+            % (label, _safe_text(out_path), len(before_files) + 1, safe_dir)
+        ]
+        parts = [
+            "%s=%s (%d)" % (t, snap["topics"][t]["status"], len(snap["topics"][t]["items"]))
+            for t in COMPARE_TOPICS
+        ]
+        lines.append("Topics: " + ", ".join(parts))
+        for t in COMPARE_TOPICS:
+            t_notes = snap["topics"][t]["notes"]
+            if t_notes:
+                lines.append("Note - %s: %s" % (t, "; ".join(_safe_text(n) for n in t_notes)))
+        return True, lines
+
+    # step == "after" and newest_before exists
+    before_snap = load_snapshot(newest_before, "before")
+    after_snap = take_snapshot(root=root, timeout=timeout)
+    result = compare_snapshots(before_snap, after_snap, other_host=False)
+
+    _ensure_snapshot_dir(clean_dir)
+    stamp = _unique_stamp(clean_dir, (("after-", ".json"), ("compare-", ".json"), ("compare-", ".csv")))
+    after_path = os.path.join(clean_dir, "after-%s.json" % stamp)
+    json_path = os.path.join(clean_dir, "compare-%s.json" % stamp)
+    csv_path = os.path.join(clean_dir, "compare-%s.csv" % stamp)
+
+    forbidden = [newest_before] + list(_take_input_paths(root))
+    write_file_atomic_0600(
+        after_path,
+        (json.dumps(after_snap, indent=2, sort_keys=False) + "\n").encode("utf-8"),
+        forbidden_inputs=forbidden,
+    )
+    json_doc = {
+        "differences": result["differences"],
+        "not_compared": result["not_compared"],
+    }
+    write_file_atomic_0600(
+        json_path,
+        (json.dumps(json_doc, indent=2, sort_keys=False) + "\n").encode("utf-8"),
+        forbidden_inputs=forbidden + [after_path],
+    )
+    write_file_atomic_0600(
+        csv_path,
+        render_csv_bytes(result),
+        forbidden_inputs=forbidden + [after_path, json_path],
+    )
+
+    lines = [
+        "%s: After snapshot saved to %s (compared with %s)."
+        % (label, _safe_text(after_path), _safe_text(newest_before))
+    ]
+    lines.extend(format_compare_lines(before_snap, after_snap, result, max_per_topic=max_per_topic))
+    lines.append("Full result (JSON): %s" % _safe_text(json_path))
+    lines.append("Full result (CSV): %s" % _safe_text(csv_path))
+    return True, lines
+
+
+def _take_input_paths(root):
+    return (
+        os.path.join(root, "etc", "hostname"),
+        os.path.join(root, "etc", "passwd"),
+        os.path.join(root, "etc", "group"),
+        os.path.join(root, "proc", "self", "mounts"),
+    )
+
+
 def _positive_timeout(raw):
     try:
         val = float(raw)
@@ -728,6 +1242,16 @@ def _positive_timeout(raw):
         raise argparse.ArgumentTypeError("timeout must be a positive number")
     if val <= 0 or val != val or val == float("inf"):
         raise argparse.ArgumentTypeError("timeout must be a positive finite number")
+    return val
+
+
+def _non_negative_int(raw):
+    try:
+        val = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError("value must be a non-negative integer")
+    if val < 0:
+        raise argparse.ArgumentTypeError("value must be a non-negative integer")
     return val
 
 
@@ -760,6 +1284,22 @@ def build_parser():
         action="store_true",
         help="Allow comparing snapshots taken on different hosts.",
     )
+    p_cmp.add_argument(
+        "--max-per-topic",
+        default=0,
+        type=_non_negative_int,
+        metavar="N",
+        help="Show at most N entries per topic (0 = all).",
+    )
+
+    p_job = sub.add_parser("job", help="Run one Ansible Before/After job step on the server.")
+    p_job.add_argument("--step", required=True, choices=("before", "after"), help="Job step.")
+    p_job.add_argument("--dir", required=True, dest="snap_dir", metavar="DIR", help="Snapshot directory.")
+    p_job.add_argument("--timeout", default=DEFAULT_TIMEOUT, type=_positive_timeout, metavar="SECONDS")
+    p_job.add_argument("--host-label", default="", metavar="HOST")
+    p_job.add_argument("--root", default="/", metavar="DIR")
+    p_job.add_argument("--max-per-topic", default=10, type=_non_negative_int, metavar="N")
+    p_job.add_argument("--check", action="store_true", help="Preview without writing.")
     return parser
 
 
@@ -769,21 +1309,23 @@ def main(argv=None):
 
     try:
         if args.command == "take":
-            _check_output_path(args.out)
+            inputs = _take_input_paths(args.root)
+            _check_output_path(args.out, forbidden_inputs=inputs)
             snap = take_snapshot(root=args.root, timeout=args.timeout)
             payload = (json.dumps(snap, indent=2, sort_keys=False) + "\n").encode("utf-8")
-            write_file_atomic_0600(args.out, payload)
+            write_file_atomic_0600(args.out, payload, forbidden_inputs=inputs)
             return 0
 
         if args.command == "compare":
+            inputs = (args.before, args.after)
             if args.json_out is not None:
-                _check_output_path(args.json_out)
+                _check_output_path(args.json_out, forbidden_inputs=inputs)
             if args.csv_out is not None:
-                _check_output_path(args.csv_out)
+                _check_output_path(args.csv_out, forbidden_inputs=inputs)
             if (
                 args.json_out is not None
                 and args.csv_out is not None
-                and os.path.abspath(args.json_out) == os.path.abspath(args.csv_out)
+                and _same_path_or_file(args.json_out, args.csv_out)
             ):
                 raise SnapshotError("--json and --csv must point to different files")
             before = load_snapshot(args.before, "before")
@@ -798,23 +1340,44 @@ def main(argv=None):
                 write_file_atomic_0600(
                     args.json_out,
                     (json.dumps(json_doc, indent=2, sort_keys=False) + "\n").encode("utf-8"),
+                    forbidden_inputs=inputs,
                 )
             if args.csv_out is not None:
-                write_file_atomic_0600(args.csv_out, render_csv_bytes(result))
+                write_file_atomic_0600(args.csv_out, render_csv_bytes(result), forbidden_inputs=inputs)
 
-            sys.stdout.write(format_compare_text(before, after, result))
+            _write_stream(sys.stdout, format_compare_text(before, after, result, max_per_topic=args.max_per_topic))
             if result["differences"]:
                 return 1
             if result["not_compared"]:
                 return 3
             return 0
 
+        if args.command == "job":
+            changed, lines = run_job(
+                step=args.step,
+                snap_dir=args.snap_dir,
+                timeout=args.timeout,
+                host_label=args.host_label,
+                check=args.check,
+                root=args.root,
+                max_per_topic=args.max_per_topic,
+            )
+            marker = json.dumps({"changed": bool(changed), "lines": lines}, separators=(",", ":"), sort_keys=True)
+            _write_stream(sys.stdout, "__SA_BA_RESULT__ %s\n" % marker)
+            return 0
+
         raise SnapshotError("unknown command: %s" % args.command)
     except SnapshotError as exc:
-        sys.stderr.write("error: %s\n" % _one_line(exc))
+        msg = _one_line(exc)
+        if getattr(args, "command", None) == "job":
+            _write_stream(sys.stdout, "__SA_BA_ERROR__ %s\n" % msg)
+        _write_stream(sys.stderr, "error: %s\n" % msg)
         return 2
     except Exception as exc:
-        sys.stderr.write("error: %s\n" % _one_line(exc))
+        msg = _one_line(exc)
+        if getattr(args, "command", None) == "job":
+            _write_stream(sys.stdout, "__SA_BA_ERROR__ %s\n" % msg)
+        _write_stream(sys.stderr, "error: %s\n" % msg)
         return 2
 
 
@@ -822,5 +1385,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        sys.stderr.write("error: interrupted\n")
+        _write_stream(sys.stderr, "error: interrupted\n")
         sys.exit(2)

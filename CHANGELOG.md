@@ -1,18 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.210.0 — 2027-01-02
 
-- **Linux - before and after** (`playbooks/linux_before_after.yml`, `roles/linux_before_after`,
-  [docs/BEFORE_AFTER.md](docs/BEFORE_AFTER.md)) takes a **Before** snapshot on RHEL 8, 9 and 10 hosts before a change
+- **Linux - before and after** (`playbooks/linux_before_after.yml`, [docs/BEFORE_AFTER.md](docs/BEFORE_AFTER.md))
+  takes a **Before** snapshot on RHEL 8, 9 and 10 servers before a change (patching, a STIG fix, a new application)
   and compares an **After** snapshot with the newest Before afterwards.
-- Captures installed RPM packages (keeping multiple kernels), systemd service states, listening TCP/UDP ports
-  (ignoring PID changes alone), persistent mounts (leaving out kernel and self-changing runtime mounts while keeping
-  `/tmp` and `/dev/shm`) and local user/group numeric IDs only.
-- Snapshots stay on each server in `/var/lib/site-automation/before-after/` (mode `0700`, files `0600`, atomic writes
-  refusing symlinks). Earlier Before snapshots are kept, missing or failed sources are listed under **Not compared**
-  and never reported as unchanged, Check mode writes nothing, and differences do not fail the job.
-- `roles/linux_before_after/files/server_snapshot.py` (Python 3.6–3.14, standard library only) also runs directly on a
-  server (`take` and `compare`, with `--json`, spreadsheet-safe `--csv` and `--other-host`).
+- Shows one short result per server: anything that could not be compared first, then counts and up to 10 entries
+  per topic in order (`services`, `ports`, `accounts`, `mounts`, `packages`), with the full JSON and CSV kept beside
+  the snapshots in `/var/lib/site-automation/before-after/` (root only). Earlier Before snapshots are kept,
+  differences do not fail the job, Check mode writes nothing, and it works on RHEL 8 (Python 3.6) with the newest
+  ansible-core.
 
 **To set up** ([docs/BEFORE_AFTER.md](docs/BEFORE_AFTER.md))
 1. Sync the project in AAP.
