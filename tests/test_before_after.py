@@ -1494,14 +1494,15 @@ class CompareSnapshotTests(unittest.TestCase):
             return self._write_snap(name, _make_snapshot(taken=taken, topics={"services": {"status": "ok", "items": items, "notes": []}}))
 
         base = {"enabled:sssd-kcm.service": "indirect", "enabled:pcscd.service": "indirect", "enabled:iscsid.service": "indirect",
-                "enabled:run-backup.service": "enabled", "enabled:app.service": "enabled"}
+                "enabled:run-backup.service": "enabled", "enabled:run-rbac.service": "enabled", "enabled:app.service": "enabled"}
         b = dict(base, **{"running:sssd-kcm.service": "active/running", "running:app.service": "active/running"})
         # On demand: kcm stops itself, pcscd starts at a login. Nobody changed anything.
         a = dict(base, **{"running:pcscd.service": "active/running", "running:app.service": "active/running"})
         same = _run_cli(["compare", snap("od_b.json", "2027-01-01T12:00:00Z", b), snap("od_a.json", "2027-01-01T12:10:00Z", a)])
         self.assertEqual(same.returncode, 0, same.stdout.decode())
         # A failed on-demand or session unit, a stopped iscsid, a site's own run-backup and a crash loop are real.
-        b.update({"running:iscsid.service": "active/running", "running:run-backup.service": "active/running"})
+        b.update({"running:iscsid.service": "active/running", "running:run-backup.service": "active/running",
+                  "running:run-rbac.service": "active/running"})
         a.update({"running:sssd-kcm.service": "failed/failed", "running:user@1000.service": "failed/failed",
                   "running:run-u9.service": "failed/failed", "running:app.service": "activating/auto-restart"})
         del a["enabled:run-backup.service"]
@@ -1510,7 +1511,7 @@ class CompareSnapshotTests(unittest.TestCase):
         diff = _run_cli(["compare", snap("od_b2.json", "2027-01-01T12:00:00Z", b), snap("od_a2.json", "2027-01-01T12:10:00Z", a)])
         self.assertEqual(diff.returncode, 1)
         text = diff.stdout.decode()
-        for unit in ("sssd-kcm", "user@1000", "run-u9", "app", "iscsid", "run-backup"):
+        for unit in ("sssd-kcm", "user@1000", "run-u9", "app", "iscsid", "run-backup", "run-rbac"):
             self.assertIn("running:%s.service" % unit, text)
         self.assertLess(text.index("running:app.service"), text.index("running:iscsid.service"))
         self.assertIn("enabled:run-backup.service", json.dumps(self._json_diff(b, a)))
@@ -1538,7 +1539,7 @@ class CompareSnapshotTests(unittest.TestCase):
             "running:user@1000.service": "active/running",
             "running:user-runtime-dir@1000.service": "active/exited",
             "running:session-42.service": "active/running",
-            "running:run-r1234.service": "active/running",
+            "running:run-r00000000000000000000000000001234.service": "active/running",
             "running:dbus-:1.2-org.example@0.service": "active/running",
             "running:sshd@1-192.0.2.1:22-192.0.2.2:54321.service": "active/running",
             "running:systemd-coredump@0-1234-0.service": "inactive/dead",
@@ -1618,14 +1619,14 @@ class CompareSnapshotTests(unittest.TestCase):
         _make_stub(bins, "ss", stdout=SAMPLE_SS)
         _make_systemctl_stub(
             bins,
-            unit_files=SAMPLE_UNIT_FILES + "run-r999.service transient\n",
+            unit_files=SAMPLE_UNIT_FILES + "run-r00000000000000000000000000000999.service transient\n",
             units=(
                 SAMPLE_UNITS
                 + "user@1000.service loaded active running User Manager\n"
                 + "user-runtime-dir@1000.service loaded active exited User Runtime Dir\n"
                 + "session-12.service loaded active running Session 12\n"
-                + "run-r999.service loaded active running Transient\n"
-                + "run-r998.service loaded failed failed Transient\n"
+                + "run-r00000000000000000000000000000999.service loaded active running Transient\n"
+                + "run-r00000000000000000000000000000998.service loaded failed failed Transient\n"
                 + "run-backup.service loaded active running Site backup\n"
                 + "dbus-:1.2-org.example@0.service loaded active running DBus\n"
                 + "sshd@5-192.0.2.1:22-192.0.2.2:54321.service loaded active running SSH conn\n"
@@ -1641,15 +1642,15 @@ class CompareSnapshotTests(unittest.TestCase):
             "running:user@1000.service",
             "running:user-runtime-dir@1000.service",
             "running:session-12.service",
-            "running:run-r999.service",
-            "enabled:run-r999.service",
+            "running:run-r00000000000000000000000000000999.service",
+            "enabled:run-r00000000000000000000000000000999.service",
             "running:dbus-:1.2-org.example@0.service",
             "running:sshd@5-192.0.2.1:22-192.0.2.2:54321.service",
             "running:systemd-coredump@0-123-0.service",
         ):
             self.assertNotIn(bad_key, svc_items)
         self.assertIn("running:sshd.service", svc_items)
-        self.assertEqual(svc_items["running:run-r998.service"], "failed/failed")
+        self.assertEqual(svc_items["running:run-r00000000000000000000000000000998.service"], "failed/failed")
         self.assertIn("running:run-backup.service", svc_items)
 
     def test_services_priority_order_overflow_counts_by_kind_and_200_char_cap(self):

@@ -323,7 +323,7 @@ def _is_ephemeral_service(unit_name):
     if _EPHEMERAL_USER_SVC_RE.match(base):
         return True
     # Names made by systemd-run only. A site's own run-backup.service is an ordinary service.
-    if base.startswith("dbus-:") or re.match(r"(?:session-c?\d+|run-(?:r[0-9a-f]+|u\d+|p\d+-i\d+))$", base):
+    if base.startswith("dbus-:") or re.match(r"(?:session-c?\d+|run-(?:r[0-9a-f]{32}|u\d+|p\d+-i\d+))$", base):
         return True
     if base.startswith("sshd@") and len(base) > len("sshd@"):
         return True
