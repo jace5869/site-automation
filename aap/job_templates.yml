@@ -226,6 +226,32 @@ job_templates:
         42's approval
       supports: Run constraint=Read-only on target hosts (adds its disk-history sample and syslog lines); writes the report
         email and website when set
+  - name: Linux - before and after
+    playbook: playbooks/linux_before_after.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: true
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/linux_before_after.yml
+    area: Linux
+    ask_job_type: true
+    survey:
+      - question_name: Step
+        variable: before_after_step
+        type: multiplechoice
+        choices:
+          - before
+          - after
+        default: before
+        required: true
+        question_description: Run before prior to a change and after once the change is done.
+    description:
+      does: Takes a Before snapshot on each Linux host, or an After snapshot compared with the newest Before.
+      targets: Linux hosts of the Limit over SSH with sudo (Machine credential).
+      produces: Per-host differences in packages, services, ports, mounts and accounts, plus topics not compared.
+      supports: Run constraint=Check previews and writes nothing. Run writes root-only snapshots in /var/lib/site-automation/before-after/.
   - name: Linux - join IdM
     playbook: playbooks/linux_idm_join.yml
     credentials: [machine, idm_join]

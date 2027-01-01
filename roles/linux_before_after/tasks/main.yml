@@ -1,0 +1,204 @@
+---
+# LINUX - BEFORE AND AFTER (playbooks/linux_before_after.yml, docs/BEFORE_AFTER.md).
+# Runs server_snapshot.py over stdin with the server's Python (no temporary script left on disk,
+# works under fapolicyd and noexec /tmp). Uses ansible.builtin modules only.
+
+- name: Before and after | normalize settings
+  ansible.builtin.set_fact:
+    _ba_step: "{{ (before_after_step | string | trim | lower) if (before_after_step is string) else '' }}"
+    _ba_dir: "{{ (before_after_dir | string | trim | regex_replace('/+$', '')) if (before_after_dir is string) else '' }}"
+    _ba_timeout: "{{ before_after_timeout | int if (before_after_timeout is not boolean and before_after_timeout | string | trim is match('^[0-9]+$')) else 0 }}"
+
+- name: Before and after | validate settings
+  ansible.builtin.assert:
+    that:
+      - _ba_step in ['before', 'after']
+      - _ba_dir is match('^/[A-Za-z0-9._/+-]+$')
+      - "'/..' not in (_ba_dir ~ '/')"
+      - "'/./' not in (_ba_dir ~ '/')"
+      - _ba_timeout | int >= 1
+    quiet: true
+    fail_msg: >-
+      Invalid settings: before_after_step must be 'before' or 'after' (got '{{ before_after_step }}'),
+      before_after_dir must be a safe absolute path (got '{{ before_after_dir }}'),
+      and before_after_timeout must be a positive whole number of seconds.
+
+- name: Before and after | check snapshot directory
+  ansible.builtin.stat:
+    path: "{{ _ba_dir }}"
+    follow: false
+  register: _ba_dir_stat
+  check_mode: false
+
+- name: Before and after | refuse symbolic link or non-directory at snapshot path
+  ansible.builtin.assert:
+    that:
+      - not _ba_dir_stat.stat.exists or (_ba_dir_stat.stat.isdir and not _ba_dir_stat.stat.islnk)
+    quiet: true
+    fail_msg: >-
+      Refusing snapshot path {{ _ba_dir }}: it must be a real directory, not a symbolic link or file.
+
+# Find Python on the server the same way other Linux roles in this project do:
+# explicit ansible_python_interpreter (when not auto*), else Ansible's discovered interpreter,
+# else probe standard RHEL paths (/usr/bin/python3, python3, /usr/libexec/platform-python).
+- name: Before and after | select server Python
+  ansible.builtin.set_fact:
+    _ba_python: >-
+      {{ ansible_python_interpreter
+         if ((ansible_python_interpreter | default('') | string | length) > 0
+             and not (ansible_python_interpreter | string).startswith('auto'))
+         else ((ansible_facts | default({})).discovered_interpreter_python | default('')) }}
+
+- name: Before and after | find server Python fallback
+  ansible.builtin.shell: |
+    for cand in /usr/bin/python3 python3 /usr/libexec/platform-python; do
+      if command -v "$cand" >/dev/null 2>&1; then
+        command -v "$cand"
+        exit 0
+      fi
+    done
+    exit 1
+  args:
+    executable: /bin/sh
+  register: _ba_python_find
+  changed_when: false
+  check_mode: false
+  when: _ba_python | length == 0
+
+- name: Before and after | record fallback server Python
+  ansible.builtin.set_fact:
+    _ba_python: "{{ _ba_python_find.stdout | trim }}"
+  when: _ba_python | length == 0
+
+- name: Before and after | list existing Before snapshots
+  ansible.builtin.find:
+    paths: "{{ _ba_dir }}"
+    patterns: "before-*.json"
+    file_type: file
+    follow: false
+    recurse: false
+  register: _ba_before_found
+  check_mode: false
+  when: _ba_dir_stat.stat.exists and _ba_dir_stat.stat.isdir
+
+- name: Before and after | sort Before snapshots and prepare output path
+  ansible.builtin.set_fact:
+    _ba_before_files: "{{ (_ba_before_found.files | default([])) | sort(attribute='path') | sort(attribute='mtime') }}"
+    _ba_stamp: "{{ now(utc=true, fmt='%Y%m%dT%H%M%S-%fZ') }}"
+
+- name: Before and after | pick newest Before snapshot and output filename
+  ansible.builtin.set_fact:
+    _ba_newest_before: "{{ (_ba_before_files | last).path if (_ba_before_files | length > 0) else '' }}"
+    _ba_out: "{{ _ba_dir }}/{{ _ba_step }}-{{ _ba_stamp }}.json"
+
+- name: Before and after | preview Before in Check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} (check mode): would take a Before snapshot to {{ _ba_out }}
+      ({{ _ba_before_files | length }} existing Before snapshot(s) in {{ _ba_dir }} would be kept).
+      Nothing written.
+  when: ansible_check_mode and _ba_step == 'before'
+
+- name: Before and after | preview After in Check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} (check mode): would take an After snapshot to {{ _ba_out }}
+      and compare it with {{ _ba_newest_before }}. Nothing written.
+  when: ansible_check_mode and _ba_step == 'after' and _ba_newest_before | length > 0
+
+- name: Before and after | report missing Before snapshot in Check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} (check mode): No Before snapshot found in {{ _ba_dir }}.
+      Run Linux - before and after with before_after_step=before first.
+  when: ansible_check_mode and _ba_step == 'after' and _ba_newest_before | length == 0
+
+- name: Before and after | report missing Before snapshot
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: No Before snapshot found in {{ _ba_dir }}.
+      Nothing to compare; run Linux - before and after with before_after_step=before first.
+  when: not ansible_check_mode and _ba_step == 'after' and _ba_newest_before | length == 0
+
+- name: Before and after | ensure snapshot directory exists (root only)
+  ansible.builtin.file:
+    path: "{{ _ba_dir }}"
+    state: directory
+    owner: "{{ 'root' if (ansible_become | default(true) | bool) else omit }}"
+    group: "{{ 'root' if (ansible_become | default(true) | bool) else omit }}"
+    mode: "0700"
+  when: not ansible_check_mode and (_ba_step == 'before' or _ba_newest_before | length > 0)
+
+- name: Before and after | take snapshot on server
+  ansible.builtin.command:
+    argv:
+      - "{{ _ba_python }}"
+      - "-"
+      - take
+      - --out
+      - "{{ _ba_out }}"
+      - --timeout
+      - "{{ _ba_timeout }}"
+    stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/server_snapshot.py') }}"
+  register: _ba_take
+  changed_when: _ba_take.rc == 0
+  failed_when: false
+  when: not ansible_check_mode and (_ba_step == 'before' or _ba_newest_before | length > 0)
+
+- name: Before and after | fail when snapshot could not be written
+  ansible.builtin.fail:
+    msg: "{{ inventory_hostname }}: snapshot failed (exit {{ _ba_take.rc }}): {{ _ba_take.stderr | trim }}"
+  when: _ba_take is not skipped and _ba_take.rc != 0
+
+- name: Before and after | summarize Before snapshot topics
+  ansible.builtin.command:
+    argv:
+      - "{{ _ba_python }}"
+      - -c
+      - >-
+        import json, sys;
+        fh = open(sys.argv[1], encoding="utf-8");
+        d = json.load(fh);
+        fh.close();
+        parts = ["%s=%s (%d)" % (k, v["status"], len(v["items"])) for k, v in d["topics"].items()];
+        notes = ["Note - %s: %s" % (k, "; ".join(v["notes"])) for k, v in d["topics"].items() if v["notes"]];
+        sys.stdout.write("\n".join(["Topics: " + ", ".join(parts)] + notes) + "\n")
+      - "{{ _ba_out }}"
+  register: _ba_before_summary
+  changed_when: false
+  when: not ansible_check_mode and _ba_step == 'before'
+
+- name: Before and after | show Before result
+  ansible.builtin.debug:
+    msg: >-
+      {{ [inventory_hostname ~ ': Before snapshot saved to ' ~ _ba_out
+          ~ ' (' ~ ((_ba_before_files | length) + 1) ~ ' Before snapshot(s) in ' ~ _ba_dir ~ ').']
+         + (_ba_before_summary.stdout_lines | default([])) }}
+  when: not ansible_check_mode and _ba_step == 'before'
+
+- name: Before and after | compare newest Before snapshot with After snapshot
+  ansible.builtin.command:
+    argv:
+      - "{{ _ba_python }}"
+      - "-"
+      - compare
+      - "{{ _ba_newest_before }}"
+      - "{{ _ba_out }}"
+    stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/server_snapshot.py') }}"
+  register: _ba_compare
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode and _ba_step == 'after' and _ba_newest_before | length > 0
+
+- name: Before and after | fail when comparison errored
+  ansible.builtin.fail:
+    msg: "{{ inventory_hostname }}: comparison failed (exit {{ _ba_compare.rc }}): {{ _ba_compare.stderr | trim }}"
+  when: _ba_compare is not skipped and _ba_compare.rc not in [0, 1, 3]
+
+- name: Before and after | show After comparison result
+  ansible.builtin.debug:
+    msg: >-
+      {{ [inventory_hostname ~ ': After snapshot saved to ' ~ _ba_out
+          ~ ' (compared with ' ~ _ba_newest_before ~ ').']
+         + (_ba_compare.stdout_lines | default([])) }}
+  when: _ba_compare is not skipped and _ba_compare.rc in [0, 1, 3]

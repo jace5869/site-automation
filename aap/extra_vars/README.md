@@ -72,6 +72,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | Horizon - settings report | `playbooks/horizon_settings_report.yml` | [horizon_settings_report.yml](horizon_settings_report.yml) |
 | Horizon - user help | `playbooks/horizon_user_help.yml` | [horizon_user_help.yml](horizon_user_help.yml) |
 | Linux - auditd tuning | `playbooks/auditd_tuning.yml` | [auditd_tuning.yml](auditd_tuning.yml) |
+| Linux - before and after | `playbooks/linux_before_after.yml` | [linux_before_after.yml](linux_before_after.yml) |
 | Linux - disk space report | `playbooks/disk_report.yml` | [disk_report.yml](disk_report.yml) |
 | Linux - grow volume | `playbooks/lvm_grow.yml` | [lvm_grow.yml](lvm_grow.yml) |
 | Linux - join IdM | `playbooks/linux_idm_join.yml` | [linux_idm_join.yml](linux_idm_join.yml) |

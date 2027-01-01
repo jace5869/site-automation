@@ -7,6 +7,11 @@
 # are found by name only.
 ---
 templates:
+  "Linux - before and after":
+    does: "Takes a Before snapshot on each Linux host, or an After snapshot compared with the newest Before."
+    targets: "Linux hosts of the Limit over SSH with sudo (Machine credential)."
+    produces: "Per-host differences in packages, services, ports, mounts and accounts, plus topics not compared."
+    supports: "Run constraint=Check previews and writes nothing. Run writes root-only snapshots in /var/lib/site-automation/before-after/."
   "Linux - join IdM":
     does: "Checks and enrolls new RHEL hosts in IdM. A healthy member stays as it is. Repair needs a Yes."
     targets: "Typed full names or inventory picks over SSH with local sudo (Machine), IdM over HTTPS (join account). Leave Limit empty."

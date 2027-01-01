@@ -93,6 +93,7 @@ LAUNCH_DOCS = {
     "Site portal - refresh LDAP login": {"ask_job_type": True, "allow_simultaneous": False},
     "Site portal - refresh ACT key": {"ask_job_type": True, "allow_simultaneous": False},
     "Linux - grow volume": {"ask_variables": True, "ask_job_type": True},
+    "Linux - before and after": {"ask_limit": True, "ask_variables": True, "ask_job_type": True},
     "Linux - join IdM": {"ask_limit": False, "job_type": "run", "ask_job_type": True, "allow_simultaneous": False},
     "Linux - PCP enable": {"ask_variables": True, "ask_job_type": True},
     "Podman - container inventory": {"ask_variables": True, "allow_simultaneous": False},
@@ -260,6 +261,10 @@ SURVEYS = {
     "ServiceNow - demand publish": [
         {"question_name": "Confirmed publish request ID", "variable": "demands_publish_id",
          "type": "text", "required": False, "min": 0, "max": 19}],
+    "Linux - before and after": [
+        {"question_name": "Step", "variable": "before_after_step", "type": "multiplechoice",
+         "choices": ["before", "after"], "default": "before", "required": True,
+         "question_description": "Run before prior to a change and after once the change is done."}],
     "Linux - join IdM": [
         {"question_name": "New server's full name (not in the inventory yet)", "variable": "idm_join_new_hosts",
          "type": "textarea", "required": False, "min": 0, "max": 4096,

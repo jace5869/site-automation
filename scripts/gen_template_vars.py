@@ -432,6 +432,10 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 ## Read-only; the job stays green. Its limits are disk_report_warn_pct / disk_report_crit_pct (85, 90; in the
 ## check_disk part below), not check_disk_warn_pct / check_disk_crit_pct (the health check's)
 """),
+    "linux_before_after.yml": ("Linux - before and after", "Machine (with sudo)", "", """\
+## Run with before_after_step: before before a change, then before_after_step: after afterwards (Limit picks the hosts).
+## Snapshots stay on each server in /var/lib/site-automation/before-after/ (root only). Differences do not fail the job.
+"""),
     "linux_idm_join.yml": ("Linux - join IdM", "Machine, IdM inventory, ACT model key (with use_act), Red Hat Ansible Automation Platform (with idm_join_sync_inventory)", "", ""),
     "linux_pcp_enable.yml": ("Linux - PCP enable", "Machine", "", ""),
     "podman_inventory.yml": ("Podman - container inventory", "Machine, Report database", "", """\
