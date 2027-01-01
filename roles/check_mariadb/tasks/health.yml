@@ -313,7 +313,7 @@
       {{ check_mariadb_sizes_result | default([]) + [r] }}
   when: check_mariadb_sizes | bool
 
-- name: mariadb | filesystems full on purpose
+- name: MariaDB | filesystems full on purpose
   ansible.builtin.set_fact:
     _mdb_purpose: >-
       {{ _mdb_log.stdout_lines | default([]) | df_purpose(inventory_hostname, site_disks_full_on_purpose | default([]),

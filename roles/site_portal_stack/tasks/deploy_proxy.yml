@@ -189,6 +189,8 @@
       ansible.builtin.command:
         argv: [firewall-cmd, "{{ item }}", --add-port, "{{ portal_port }}/tcp"]
       loop: [--permanent, --zone=public]
+      register: _portal_fb_firewall
+      changed_when: _portal_fb_firewall.rc | default(-1) == 0 and 'ALREADY_ENABLED' not in (_portal_fb_firewall.stderr | default(''))
       failed_when: false
       when: portal_firewall | bool and portal_scope == 'system'
 
@@ -280,5 +282,5 @@
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: absent
-      loop: "{{ (_portal_bak_dirs.files | sort(attribute='path'))[:([0, (_portal_bak_dirs.files | length) - (portal_backup_keep | int)] | max)] }}"
+      loop: "{{ (_portal_bak_dirs.files | sort(attribute='path'))[: ([0, (_portal_bak_dirs.files | length) - (portal_backup_keep | int)] | max)] }}"
       when: (_portal_bak_dirs.files | length) > (portal_backup_keep | int)

@@ -51,8 +51,8 @@
 - name: SolarWinds | note empty read - keeping the old pick list
   ansible.builtin.debug:
     msg: >-
-      SolarWinds pick list NOT updated: SolarWinds returned 0 matching node(s)
-      {%- if _sw_pr_patterns | length > 0 %} for sw_pick_where_names {{ _sw_pr_patterns | join(', ') }}{% endif %}.
+      SolarWinds pick list NOT updated: SolarWinds returned 0 matching node(s){%- if _sw_pr_patterns | length > 0 %}
+      for sw_pick_where_names {{ _sw_pr_patterns | join(', ') }}{% endif %}.
       Existing survey list kept unchanged.
   when:
     - _sw_pr_read.ok | default(false) | bool

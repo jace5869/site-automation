@@ -1,5 +1,6 @@
 ---
-- import_playbook: site_exclude.yml
+- name: Leave out the hosts of site_exclude_hosts
+  ansible.builtin.import_playbook: site_exclude.yml
 
 - name: Podman - container inventory
   hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"

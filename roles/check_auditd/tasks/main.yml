@@ -205,7 +205,7 @@
       {{ b }}
   when: _au_vol is not skipped
 
-- name: auditd | filesystems full on purpose
+- name: Auditd | filesystems full on purpose
   ansible.builtin.set_fact:
     _au_purpose: >-
       {{ _au.stdout_lines | default([]) | df_purpose(inventory_hostname, site_disks_full_on_purpose | default([]),

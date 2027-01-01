@@ -63,9 +63,9 @@
     msg: >-
       {%- set asked = _stig_text_want | map(attribute='rules') | map('length') | sum -%}
       {%- set info = _stig_text_read.texts_info | default({}) -%}
-      Check and fix text: {{ _stig_texts.keys() | select('match', '^SV-') | list | length }} rules have them on the report
-      {%- if asked %} ({{ info.read | default(0) }} of the {{ asked }} asked read from STIG Manager
-      {%- if check_stig_stigman_api | length == 0 %}: STIG Manager is not set (check_stig_stigman_api){% endif -%}
+      Check and fix text: {{ _stig_texts.keys() | select('match', '^SV-') | list | length }} rules have them on the report{%- if asked %}
+      ({{ info.read | default(0) }} of the {{ asked }} asked read from STIG Manager{%- if check_stig_stigman_api | length == 0 %}:
+      STIG Manager is not set (check_stig_stigman_api){% endif -%}
       {%- if info.error | default('') or _stig_text_read.error | default('') %} - {{ info.error | default('') or _stig_text_read.error }}{% endif %}){% endif %}.
   run_once: true
   when: check_stig_rule_texts | bool

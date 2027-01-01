@@ -318,7 +318,7 @@
             - (patch_solarwinds | default('auto') | string | lower) != 'false'
             - hostvars['localhost']._patch_sw_has_cred | default(false) | bool
 
-        - name: Patch | SolarWinds - record node window state
+        - name: Patch | SolarWinds - record node window state  # noqa: ignore-errors (state templating errors must not trigger patch rescue)
           ansible.builtin.set_fact:
             _patch_sw_state: "{{ _patch_sw_unmanage.state }}"
           ignore_errors: true
@@ -326,7 +326,7 @@
             - _patch_sw_unmanage is not skipped
             - _patch_sw_unmanage.state is defined
 
-        - name: Patch | SolarWinds - unmanage outcome
+        - name: Patch | SolarWinds - unmanage outcome  # noqa: ignore-errors (message templating errors must not trigger patch rescue)
           ansible.builtin.debug:
             msg: "{{ inventory_hostname }}: {{ _patch_sw_state.warning if _patch_sw_state.warning | default('') else _patch_sw_state.text }}"
           when:
@@ -512,7 +512,7 @@
             - _patch_sw_state.owner | default(false) | bool
             - not (_patch_sw_state.remanaged | default(false) | bool)
 
-        - name: Patch | SolarWinds - update node window state after re-manage
+        - name: Patch | SolarWinds - update node window state after re-manage  # noqa: ignore-errors (state templating errors must not send a healthy patch to rescue)
           ansible.builtin.set_fact:
             _patch_sw_state: "{{ _patch_sw_remanage.state }}"
           ignore_errors: true
@@ -574,7 +574,7 @@
         - _patch_sw_state.owner | default(false) | bool
         - not (_patch_sw_state.remanaged | default(false) | bool)
 
-    - name: Patch | SolarWinds - update node window state after failure re-manage
+    - name: Patch | SolarWinds - update node window state after failure re-manage  # noqa: ignore-errors (state templating errors must not interrupt rescue)
       ansible.builtin.set_fact:
         _patch_sw_state: "{{ _patch_sw_remanage_rescue.state }}"
       ignore_errors: true

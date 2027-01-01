@@ -37,11 +37,9 @@
     _mr_doc:
       title: >-
         {% if not _mr_changes and not _mr_problems -%}
-        Nothing to change: {{ _mr_req.ips | join(', ') }} {{ 'already' if _mr_req.action == 'add' else 'not' }} on the whitelist
-        {%- else -%}
+        Nothing to change: {{ _mr_req.ips | join(', ') }} {{ 'already' if _mr_req.action == 'add' else 'not' }} on the whitelist{%- else -%}
         Mail relay whitelist - {{ 'waiting for approval: ' if _mr_ready | bool else 'nothing to approve: ' }}{{
-        'unused - ' if _mr_kind | default('') == 'unused' else '' }}{{ _mr_what }}
-        {%- endif %}
+        'unused - ' if _mr_kind | default('') == 'unused' else '' }}{{ _mr_what }}{%- endif %}
       status: "{{ ('warning' if _mr_notes else 'info') if _mr_ready | bool else ('critical' if _mr_problems else 'ok') }}"
       subtitle: >-
         {{ ('Requested by ' ~ _mr_req.by ~ '. Nothing changes until a person approves it in AAP.')

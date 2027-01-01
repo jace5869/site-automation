@@ -557,8 +557,7 @@
     that: _vm_w_cond | selectattr('severity', 'in', vm_watch_fail_on | name_list) | list | length == 0
     fail_msg: >-
       {{ _vm_w_cond | selectattr('severity', 'in', vm_watch_fail_on | name_list) | list | length }} condition(s) at
-      {{ vm_watch_fail_on | name_list | join(' / ') }}:
-      {%- set summaries = _vm_w_cond | selectattr('severity', 'in', vm_watch_fail_on | name_list) | map(attribute='summary') | list %}
+      {{ vm_watch_fail_on | name_list | join(' / ') }}:{%- set summaries = _vm_w_cond | selectattr('severity', 'in', vm_watch_fail_on | name_list) | map(attribute='summary') | list %}
       {{ (summaries | outage_redact if vm_watch_review | bool else summaries) | join('; ') }}.
       Nothing was restarted (watch only). The report is above.
     quiet: true

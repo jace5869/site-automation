@@ -47,14 +47,14 @@
 - name: Readiness | merge controller SA-READY-02 into target checks
   ansible.builtin.set_fact:
     _ready_checks: >-
-      {%- set c02 = (_ready_ctrl_res.checks | selectattr('code', 'equalto', 'SA-READY-02') | first) -%}
+      {%- set c02 = _ready_ctrl_res.checks | selectattr('code', 'equalto', 'SA-READY-02') | first -%}
       {%- set merged = [] -%}
       {%- for c in _ready_res.checks -%}
         {%- set _ = merged.append(c02 if c.code == 'SA-READY-02' else c) -%}
       {%- endfor -%}
       {{ merged }}
     _ready_failed_count: >-
-      {%- set c02 = (_ready_ctrl_res.checks | selectattr('code', 'equalto', 'SA-READY-02') | first) -%}
+      {%- set c02 = _ready_ctrl_res.checks | selectattr('code', 'equalto', 'SA-READY-02') | first -%}
       {%- set merged = [] -%}
       {%- for c in _ready_res.checks -%}
         {%- set _ = merged.append(c02 if c.code == 'SA-READY-02' else c) -%}

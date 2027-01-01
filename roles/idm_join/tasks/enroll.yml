@@ -200,6 +200,7 @@
     argv: "{{ _ij_args + ['--password=' ~ _ij_rpc.json.result.result.randompassword] }}"
     expand_argument_vars: false
   register: _ij_install
+  changed_when: true  # Even a nonzero exit can leave a joined client.
   failed_when: false
   no_log: true
 

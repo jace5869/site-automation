@@ -199,10 +199,8 @@
   vars:
     _portal_img_missing: >-
       {%- if portal_pull_images | bool -%}
-      {{ [] if ansible_check_mode else (_portal_img_pull.results | default([]) | airgap_pull_failures) }}
-      {%- else -%}
-      {{ _portal_img.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
-      {%- endif -%}
+      {{ [] if ansible_check_mode else (_portal_img_pull.results | default([]) | airgap_pull_failures) }}{%- else -%}
+      {{ _portal_img.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}{%- endif -%}
   when: _portal_img_missing | length > 0
 
 - name: Preflight | the report folder

@@ -102,6 +102,7 @@
 - name: IdM | undo our failed proof or partial install only
   ansible.builtin.command: ipa-client-install --uninstall --unattended
   register: _ij_undo
+  changed_when: _ij_undo.rc | default(-1) == 0
   failed_when: false
   when: not _ij_late and not _ij_identity and (_ij_rc | int == 0 or _ij_partial)
 

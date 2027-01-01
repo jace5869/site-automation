@@ -34,10 +34,8 @@
     # nothing asked: a dry run (Check) unless the job only reads (_ea_in_check), or no key for the provider
     skip: >-
       {%- if ansible_check_mode and not _ea_in_check | default(false) | bool -%}
-      A dry run (Check): ACT was not called. It would analyze the {{ _ask_questions | map(attribute='items') | map('length') | sum }} item(s) below.
-      {%- elif not _site_act_key_ok | bool -%}
-      This job has no API key for provider {{ site_act_provider }}: attach {{ _site_act_key_hint }} to the job template.
-      {%- endif -%}
+      A dry run (Check): ACT was not called. It would analyze the {{ _ask_questions | map(attribute='items') | map('length') | sum }} item(s) below.{%- elif not _site_act_key_ok | bool -%}
+      This job has no API key for provider {{ site_act_provider }}: attach {{ _site_act_key_hint }} to the job template.{%- endif -%}
     check_url: "{{ _ask_check_url | default(true) | bool }}"
     url: "{{ _ea_url }}"
     ca: "{{ site_act_ca | default('', true) }}"

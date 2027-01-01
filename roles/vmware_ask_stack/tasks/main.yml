@@ -90,10 +90,8 @@
   vars:
     _ask_img_missing: >-
       {%- if vmware_ask_pull_images | bool -%}
-      {{ [] if ansible_check_mode else (_ask_img_pull.results | default([]) | airgap_pull_failures) }}
-      {%- else -%}
-      {{ _ask_img.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
-      {%- endif -%}
+      {{ [] if ansible_check_mode else (_ask_img_pull.results | default([]) | airgap_pull_failures) }}{%- else -%}
+      {{ _ask_img.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}{%- endif -%}
   when: _ask_img_missing | length > 0
 
 # only read: the network is the reverse proxy's (made with it); its DNS address is the resolver in the nginx lines

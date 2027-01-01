@@ -75,9 +75,9 @@
     _vm_pr_when: "{{ now(utc=true).strftime('%Y-%m-%d %H:%M') }} UTC"
     _vm_pr_snap: "{{ _vm_po.offered | vm_pick_snapshot_choices(_vm_sn_multi, vm_pick_max_choices) if _vm_po is defined else {'choices': [], 'more': 0} }}"
     # how many of the choices are held snapshots (vm_pick_snapshot_offer_held), each saying why
-    _vm_pr_held: "{{ (_vm_po.offered[:vm_pick_max_choices | int] | rejectattr('pick_held', 'equalto', '') | list | length) if _vm_po is defined else 0 }}"
+    _vm_pr_held: "{{ (_vm_po.offered[: vm_pick_max_choices | int] | rejectattr('pick_held', 'equalto', '') | list | length) if _vm_po is defined else 0 }}"
     _vm_pr_vms: "{{ _vm_pk.offered | map(attribute='choice') | list if _vm_pk is defined else [] }}"
-    _vm_pr_clusters: "{{ ((_vm_pr_cluster_read.clusters | default([]) | map(attribute='name') | reject('equalto', '') | unique | sort | list)[:vm_pick_max_choices | int]) if _vm_pr_cluster_read.clusters is defined else [] }}"
+    _vm_pr_clusters: "{{ ((_vm_pr_cluster_read.clusters | default([]) | map(attribute='name') | reject('equalto', '') | unique | sort | list)[: vm_pick_max_choices | int]) if _vm_pr_cluster_read.clusters is defined else [] }}"
 
     _vm_pr_certs: >-
       {{ _vm_pr_cert_read.certs | default([]) | vmware_cert_pick_choices(_vm_pr_cert_read.not_checked | default([]), vm_pick_max_choices) }}

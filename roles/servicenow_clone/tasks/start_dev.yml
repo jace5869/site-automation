@@ -86,6 +86,7 @@
   become: "{{ _snc_app_become | bool }}"
   loop: "{{ snclone_dev_app_hosts }}"
   register: _snc_start_res
+  changed_when: true
   failed_when: false
   when: not ansible_check_mode
 

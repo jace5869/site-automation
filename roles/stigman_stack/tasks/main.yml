@@ -96,10 +96,8 @@
   vars:
     _stigman_img_missing: >-
       {%- if stigman_pull_images | bool -%}
-      {{ [] if ansible_check_mode else (_stigman_img_pull.results | default([]) | airgap_pull_failures) }}
-      {%- else -%}
-      {{ _stigman_img.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
-      {%- endif -%}
+      {{ [] if ansible_check_mode else (_stigman_img_pull.results | default([]) | airgap_pull_failures) }}{%- else -%}
+      {{ _stigman_img.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}{%- endif -%}
   when: _stigman_img_missing | length > 0
 
 # ---------------------------------------------------------------- directories

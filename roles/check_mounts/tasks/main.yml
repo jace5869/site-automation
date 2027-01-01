@@ -48,7 +48,7 @@
   changed_when: false
   check_mode: false
 
-- name: mounts | filesystems full on purpose
+- name: Mounts | filesystems full on purpose
   ansible.builtin.set_fact:
     _mounts_purpose: >-
       {{ _mounts.stdout_lines | default([]) | df_purpose(inventory_hostname, site_disks_full_on_purpose | default([]),
