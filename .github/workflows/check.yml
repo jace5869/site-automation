@@ -59,6 +59,9 @@ jobs:
           ANSIBLE_ROLES_PATH=roles ansible-lint
       - name: Filter plugins and the VMware modules' pure parts (unit tests)
         run: |
+          # Keep running after failures. In-memory history gives the whole pipeline where BASH_COMMAND gives only its last command.
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           python tests/test_filters.py
           python tests/test_ops_actions.py
           /tmp/ac216/bin/python tests/test_ops_actions.py
@@ -213,6 +216,7 @@ jobs:
           python tests/test_aap_keycloak_check.py
           python tests/test_aap_keycloak_realm.py
           python tests/test_aap_nginx_blocks.py
+          exit "$red"
       - name: The docs - every playbook in docs/JOB_TEMPLATES.md with its how-to; workflow drawings no wider than 88
         run: python tests/test_docs.py
       - name: The real ACT in the alarms analysis mode (piped evidence, masked names, the answer read back)
@@ -321,10 +325,13 @@ jobs:
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/stig/run_win_stig_test.sh
       - name: The STIG recheck, Linux and Windows (a fake oscap, stand-in Evaluate-STIG and STIG Manager - read-only)
         run: |
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           bash tests/stig/run_stig_recheck_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/stig/run_stig_recheck_test.sh
           bash tests/stig/run_win_stig_recheck_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/stig/run_win_stig_recheck_test.sh
+          exit "$red"
       - name: STIG answer keys (1.75.0; pwsh, a stand-in Evaluate-STIG, a fake ACT, a stand-in STIG Manager that fails on any write)
         run: |
           # 1.76.0: the trial runs in a systemd-run sandbox - here the runner user's own systemd (lingering), with user
@@ -334,6 +341,8 @@ jobs:
           for i in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 1; done
           # 1.76.1c: as the runner user, below systemd 257 (this runner: 255) the module refuses the sandbox - the code
           # could signal this user's other processes; sandbox_trial asserts that refusal (on 257 and later it must hold)
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           AK_USER_MAY_REFUSE=1 python3 tests/stig/sandbox_trial.py
           # as root, as the job runs it (become: a system unit, a dynamic user): every write, signal and socket refused,
           # sysctl -w / -p / --system fail inside, /etc stays as it is, auditctl -l replayed - on this throwaway runner only
@@ -347,6 +356,7 @@ jobs:
           # 1.77.0: try my answer file runs Evaluate-STIG on the host, not the trial sandbox - as the runner user
           bash tests/stig/run_stig_answer_try_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/stig/run_stig_answer_try_test.sh
+          exit "$red"
 
   ansible-stig-import:
     name: STIG imports, updates and scorecards
@@ -415,6 +425,8 @@ jobs:
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/availability/run_availability_test.sh
       - name: The site portal's AAP side - workflow 44 with a fake AAP and a fake ACT, the refusals; the recheck and the import checking the portal's values (current ansible-core and 2.16)
         run: |
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           bash tests/portal/run_portal_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/portal/run_portal_test.sh
           bash tests/portal_setup/run_portal_setup_test.sh
@@ -429,6 +441,7 @@ jobs:
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/portal_setup/run_aap_catalog_workflows_test.sh
           bash tests/portal_setup/run_aap_inventory_move_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/portal_setup/run_aap_inventory_move_test.sh
+          exit "$red"
       - name: Tenable.sc scan job against a fake Tenable.sc (tests/tenable/scmock.py; current ansible-core and 2.16)
         run: |
           bash tests/tenable/run_tenable_test.sh
@@ -555,9 +568,12 @@ jobs:
           DISK_TEST_COLLECTIONS: /home/runner/.ansible/collections
         run: |
           bash tests/galaxy_install.sh -r tests/patch/requirements.yml   # containers.podman (the patch step installed it before the split)
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           bash tests/disk/test_tmp_clean.sh
           bash tests/disk/run_disk_report_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/disk/run_disk_report_test.sh
+          exit "$red"
       - name: Log analysis, this runner as a Linux host with made-up logs (stand-in journalctl and podman, fake ACT; current ansible-core and 2.16)
         run: |
           bash tests/logs/run_log_test.sh
@@ -576,10 +592,13 @@ jobs:
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/fapolicyd/run_fapolicyd_fix_test.sh
       - name: fapolicyd - blocks and would-be blocks, trust entries and rules approved, the rules files cleaned up, the workflow, ACT, a change that breaks fapolicyd put back (fakes; current ansible-core and 2.16)
         run: |
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           bash tests/fapolicyd/run_fapolicyd_rules_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/fapolicyd/run_fapolicyd_rules_test.sh
           bash tests/fapolicyd/run_denials_report_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/fapolicyd/run_denials_report_test.sh
+          exit "$red"
       - name: Trust check against a made-up host tree (current ansible-core and 2.16)
         run: |
           bash tests/trust/run_trust_test.sh
@@ -644,10 +663,13 @@ jobs:
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/horizon/run_horizon_test.sh
       - name: Windows checks with test data (PowerShell 7 on Linux, normal and constrained)
         run: |
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           pwsh -NoProfile -File tests/windows/test_win_checks.ps1
           pwsh -NoProfile -File tests/windows/test_log_collect.ps1
           pwsh -NoProfile -File tests/windows/test_mid_host.ps1
           pwsh -NoProfile -File tests/windows/test_win_stig.ps1
+          exit "$red"
       - name: Active Directory report scripts with made-up domains (PowerShell 7 on Linux, normal and constrained)
         run: pwsh -NoProfile -File tests/windows/test_ad_collect.ps1
       - name: Account lockout scripts with a made-up domain (PowerShell 7 on Linux, normal and constrained)
@@ -771,9 +793,12 @@ jobs:
         run: |
           bash tests/galaxy_install.sh -r tests/patch/requirements.yml
           /tmp/ac216/bin/pip -q install pyvmomi requests
+          unset HISTFILE; set +e -o pipefail -o history
+          red=0; trap 'red=1; history 1 | sed -E "s/^ *[0-9]+ +/FAIL: /"' ERR
           bash tests/patch/run_patch_snapshot_test.sh
           bash tests/patch/run_patch_not_ready_test.sh
           bash tests/patch/run_serial_rollout_test.sh
+          exit "$red"
       - name: VMware ask, the service's vCenter read against vcsim (ansible-core ${{ matrix.core }})
         if: matrix.part == 3
         run: |
@@ -1156,14 +1181,19 @@ jobs:
               call("POST", "/api/now/attachment/file?table_name=sc_req_item&table_sys_id=%s&file_name=%s" % (ritm, name), open(f, "rb").read(), "application/octet-stream")
           print("issued on", ritm)
           PY
-          /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_install_check.yml -e "$vars" | tee /tmp/c1.out
+          /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_install_check.yml -e "$vars" -e awx_workflow_job_id=71 | tee /tmp/c1.out
           grep -q 'NEEDS APPROVAL: 1 certificate(s) to install' /tmp/c1.out || { echo 'FAIL: no approval asked'; fail=1; }
           grep 'READY | winrunner' /tmp/c1.out | grep -q 'https ipport=0.0.0.0:47443' || { echo 'FAIL: the plan does not move the 47443 binding'; fail=1; }
           python3 -c 'import json,sys; l=[x for x in open("/tmp/c1.out") if x.startswith("\tRUN: ")]; json.dump(json.loads(l[0][6:]), open("/tmp/plan.json","w"))' || fail=1
-          /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_install_approved.yml -e @/tmp/plan.json --check | tee /tmp/a0.out
+          approved() { /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_install_approved.yml -e @/tmp/plan.json "$@"; }
+          ! approved -e awx_workflow_job_id=72 >/tmp/stale.out 2>&1 &&
+            grep -F 'SA-PLAN-01: cert_install_plan did not come from this workflow run (plan workflow 71, this workflow 72)' /tmp/stale.out &&
+            [ "$(bound)" = "$OLD_TP" ] || { echo 'FAIL: another workflow must be refused without changing the binding'; fail=1; }
+          set -o pipefail
+          approved -e awx_workflow_job_id=71 --check | tee /tmp/a0.out || fail=1
           grep -q 'WOULD INSTALL | winrunner' /tmp/a0.out || { echo 'FAIL: the dry run'; fail=1; }
           [ "$(bound)" = "$OLD_TP" ] || { echo "FAIL: the dry run changed the binding: $(bound)"; fail=1; }
-          /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_install_approved.yml -e @/tmp/plan.json | tee /tmp/a1.out || fail=1
+          approved -e awx_workflow_job_id=71 | tee /tmp/a1.out || fail=1
           grep -q 'INSTALLED | winrunner' /tmp/a1.out || { echo 'FAIL: not installed'; fail=1; }
           grep -q 'ipport=0.0.0.0:47443 serves it' /tmp/a1.out || { echo 'FAIL: the port was not asked, or does not serve it'; fail=1; }
           [ "$(bound)" = "$(new_tp)" ] && echo "ok: 0.0.0.0:47443 is bound to the new certificate $(new_tp)" || { echo "FAIL: bound to $(bound), not $(new_tp)"; fail=1; }
@@ -1173,6 +1203,6 @@ jobs:
           /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_restore.yml -e win_cert_restore_only=. | tee /tmp/x1.out || fail=1
           grep -q 'RESTORED | ' /tmp/x1.out || { echo 'FAIL: not restored'; fail=1; }
           [ "$(bound)" = "$OLD_TP" ] && echo 'ok: restored - the binding is back on the old certificate' || { echo "FAIL: after the restore, bound to $(bound)"; fail=1; }
-          /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_install_check.yml -e "$vars" | tee /tmp/c2.out
+          /tmp/v/bin/ansible-playbook -i /tmp/inv.yml playbooks/win_cert_install_check.yml -e "$vars" -e awx_workflow_job_id=73 | tee /tmp/c2.out
           grep 'READY | winrunner' /tmp/c2.out | grep -q 'Personal (it is there with its key)' || { echo 'FAIL: after the restore, the check does not offer it again'; fail=1; }
           exit $fail

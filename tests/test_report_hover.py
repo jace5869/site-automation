@@ -588,16 +588,27 @@ class RealChromeReviewDots(RealChromeReview):
         self.assertTrue(self.c.js("document.activeElement === document.querySelectorAll(%s)[%d]" % (json.dumps(sel), i)))
         self.c.key(" ", "Space", 32)
         self.assertIsNotNone(self.c.js(self.BOX))
-        # another dot, of another colour: the first one closes, one popover at a time
-        other = self.c.js("(() => {const a = [...document.querySelectorAll(%s)], m = a[%d]; return a.findIndex(o => o.getAttribute('class') !== m.getAttribute('class'))})()"
-                          % (json.dumps(sel), i))
-        self.assertGreaterEqual(other, 0)
-        x, y = self.at(sel, other)
+        # The SVG group's centre can be empty space between the dot and its label, depending on the font.
+        # Pick an exposed circle without scrolling the open popover over it.
+        target = self.c.js("""(() => {
+            const dots = document.querySelectorAll(%s), first = dots[%d];
+            for (let j = 0; j < dots.length; j++) {
+                const dot = dots[j];
+                if (dot.getAttribute('class') === first.getAttribute('class')) continue;
+                const r = dot.querySelector('circle:not(.ring)').getBoundingClientRect();
+                const x = r.left + r.width / 2, y = r.top + r.height / 2;
+                if (dot.contains(document.elementFromPoint(x, y))) return [j, x, y];
+            }
+        })()""" % (json.dumps(sel), i))
+        self.assertIsNotNone(target, "no other visible dot of a different colour")
+        other, x, y = target
         self.click(x, y)
         box = self.c.js(self.BOX)
+        self.assertIsNotNone(box, (other, x, y))
         self.assertEqual(box["open"], 1)
         self.assertEqual(box["n"], self.c.js("JSON.parse(document.querySelectorAll(%s)[%d].dataset.evs).length" % (json.dumps(sel), other)))
         self.assertEqual(self.c.js("[...document.querySelectorAll('.mk[aria-expanded=true]')].length"), 1)
+        self.assertEqual(self.c.js("document.querySelectorAll(%s)[%d].getAttribute('aria-expanded')" % (json.dumps(sel), other)), "true")
         self.click(5, 450)                                                # outside: closed
         self.assertIsNone(self.c.js(self.BOX))
         self.assertEqual(self.c.js("window.__csp"), [])
