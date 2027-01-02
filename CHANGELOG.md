@@ -7,6 +7,8 @@
 - **Site portal, AD groups over LDAPS:** a search from the top of the domain no longer stops with "a reference it does not
   follow" when the domain controller names its own DNS and configuration partitions with `ldaps://`. Any other reference is
   still refused.
+- **Report pages with a server table:** on a narrow window the **Share to Teams** button no longer sticks out past the table
+  when the browser uses a wider font.
 
 ## 1.210.0 — 2027-01-02
 

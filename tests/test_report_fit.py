@@ -222,13 +222,23 @@ class Fit(unittest.TestCase):
         checks = """
   var t=d.querySelector('.srv-tbl'), wrap=t.parentElement;
   var cards=d.querySelectorAll('.srv-sub .srv-finding');
-  r.stigFits=cards.length===2&&wrap.scrollWidth<=wrap.clientWidth+1&&Array.from(cards).every(function(card){
+  r.stigFailures=[];
+  function fits(name,el){
+    if(el.scrollWidth>el.clientWidth+1)
+      r.stigFailures.push(name+'.scrollWidth '+el.scrollWidth+' > clientWidth '+el.clientWidth+' + 1');
+  }
+  if(cards.length!==2)r.stigFailures.push('cards.length '+cards.length+' != 2');
+  fits('wrap',wrap);
+  cards.forEach(function(card,i){
+    var name='card['+i+']', right=card.getBoundingClientRect().right, edge=wrap.getBoundingClientRect().right;
+    fits(name,card);
+    if(right>edge+1)r.stigFailures.push(name+'.right '+right+' > wrap.right '+edge+' + 1');
     var meta=card.querySelector('.srv-fmeta'), range=d.createRange();
-    if(!meta||!meta.offsetWidth)return false;
+    if(!meta||!meta.offsetWidth){r.stigFailures.push(name+(meta?' meta.offsetWidth 0':' missing meta (0 found)'));return}
+    fits(name+' meta',meta);
     range.selectNodeContents(meta);
-    return card.scrollWidth<=card.clientWidth+1&&meta.scrollWidth<=meta.clientWidth+1&&
-      range.getBoundingClientRect().right<=card.getBoundingClientRect().right&&
-      card.getBoundingClientRect().right<=wrap.getBoundingClientRect().right+1;
+    var textRight=range.getBoundingClientRect().right;
+    if(textRight>right)r.stigFailures.push(name+' meta text.right '+textRight+' > card.right '+right);
   });
 """
         harness = HARNESS.replace("    f.contentWindow.dispatchEvent", expand + "    f.contentWindow.dispatchEvent")
@@ -245,6 +255,12 @@ class Fit(unittest.TestCase):
                 with open(os.path.join(folder, name), "w") as output:
                     output.write(html)
                 pages.append(name)
+                # Wider glyphs can push the row's Share button past the wrapper even when both cards fit.
+                wide = '<style>table.srv-tbl *{font-family:monospace!important;letter-spacing:.75px!important}</style>'
+                name = look + "-stig-wide.html"
+                with open(os.path.join(folder, name), "w") as output:
+                    output.write(html.replace("</head>", wide + "</head>"))
+                pages.append(name)
             path = os.path.join(folder, "fit.html")
             for width in (1280, 800):
                 with open(path, "w") as output:
@@ -254,7 +270,7 @@ class Fit(unittest.TestCase):
                 self.assertEqual(set(results), {name + " " + theme for name in pages for theme in ("light", "dark")})
                 for name, result in results.items():
                     self.assertEqual(result["page"], 0, (name, width, result))
-                    self.assertTrue(result["stigFits"], (name, width, result))
+                    self.assertEqual(result["stigFailures"], [], (name, width, result))
 
     def test_temperature_atlas_markup(self):
         sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
