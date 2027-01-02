@@ -256,7 +256,9 @@ class Fit(unittest.TestCase):
                     output.write(html)
                 pages.append(name)
                 # Wider glyphs can push the row's Share button past the wrapper even when both cards fit.
-                wide = '<style>table.srv-tbl *{font-family:monospace!important;letter-spacing:.75px!important}</style>'
+                # Each look has its own width: this is the spacing at which its button stuck out before the label could wrap.
+                gap = {"atlas": "1", "brief": "1.5", "ops": "2"}[look]
+                wide = "<style>table.srv-tbl *{font-family:monospace!important;letter-spacing:%spx!important}</style>" % gap
                 name = look + "-stig-wide.html"
                 with open(os.path.join(folder, name), "w") as output:
                     output.write(html.replace("</head>", wide + "</head>"))

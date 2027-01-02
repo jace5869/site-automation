@@ -937,7 +937,8 @@ jobs:
           # the health check fails ON PURPOSE when it finds something: no exit-on-error here
           set +e +o pipefail
           set -u
-          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install ansible-core pywinrm
+          # cryptography 51 takes this runner (WSL 1) down at Ansible's first connection: no result, no log (50.0.2 works)
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install ansible-core pywinrm 'cryptography<51'
           rm -rf ~/sa && cp -r . ~/sa && cd ~/sa
           cat > /tmp/inv.yml <<'INV'
           all:
@@ -1105,7 +1106,8 @@ jobs:
         run: |
           set +e +o pipefail
           set -u
-          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install ansible-core pywinrm
+          # cryptography 51 takes this runner (WSL 1) down at Ansible's first connection: no result, no log (50.0.2 works)
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install ansible-core pywinrm 'cryptography<51'
           rm -rf ~/sa && cp -r . ~/sa && cd ~/sa
           cat > /tmp/inv.yml <<'INV'
           all:
