@@ -276,10 +276,7 @@ jobs:
           }
           if ($bad) { exit 1 }
       - name: No private keys or obvious secrets committed
-        run: |
-          # the header alone: a real key has its base64 on the NEXT line (git grep looks at one line at a time)
-          if git grep -nE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -- . ':!vendor'; then
-            echo "secret-looking content found"; exit 1; fi
+        run: python tests/check_keys.py
 
   ansible-stig-answers:
     name: STIG drift, rechecks and answer keys
