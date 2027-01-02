@@ -85,6 +85,7 @@
       no_log: true
       site_insights_db:
         mode: tickets_save
+        defer_status: true
         host: "{{ _sni_db.host }}"
         port: "{{ _sni_db.port | int }}"
         database: "{{ _sni_db.database }}"
@@ -102,6 +103,11 @@
         - _sni_store.on | bool
         - (_sni.store | default({})).saved | default(0) | int > 0
         - not ansible_check_mode
+
+    - name: Insights | ticket store write status
+      site_insights_status:
+        warning: "{{ _sni_store_w.db_warning | default('') }}"
+        failure: "{{ _sni_store_w.db_failure | default('') }}"
 
     - name: Insights | the folder the tickets passed through, removed
       ansible.builtin.file:

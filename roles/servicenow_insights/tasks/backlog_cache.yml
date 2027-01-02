@@ -51,6 +51,7 @@
       no_log: true
       site_insights_db:
         mode: text_save
+        defer_status: true
         host: "{{ _sni_db.host }}"
         port: "{{ _sni_db.port | int }}"
         database: "{{ _sni_db.database }}"
@@ -65,7 +66,12 @@
         clear: false
         rows: "{{ {'texts': _sni_state | servicenow_insights_backlog_cache_rows} }}"
         required: false
+      register: _sni_bk_saved
       when:
         - _sni_db.host | length > 0
         - _sni_state | servicenow_insights_backlog_cache_rows | length > 0
         - not ansible_check_mode
+
+    - name: Insights | the backlog drafts write status
+      site_insights_status:
+        warning: "{{ _sni_bk_saved.db_warning | default('') }}"

@@ -32,6 +32,7 @@
       no_log: true
       site_insights_db:
         mode: act_load
+        defer_status: true
         host: "{{ _sni_db.host }}"
         port: "{{ _sni_db.port | int }}"
         database: "{{ _sni_db.database }}"
@@ -52,6 +53,10 @@
       when:
         - _sni_db.host | length > 0
         - not _sni_store_tables_missing | default(false) | bool   # the store's load said so already: the cache is off
+
+    - name: Insights | ACT cache read status
+      site_insights_status:
+        warning: "{{ _sni_act_cache.db_warning | default('') }}"
 
     # a fact, not the registered answer: the save step's pass skips the read above, and a skipped task's register replaces it
     - name: Insights | the descriptions the cache places, its issues first
@@ -83,6 +88,7 @@
       no_log: true
       site_insights_db:
         mode: act_save
+        defer_status: true
         host: "{{ _sni_db.host }}"
         port: "{{ _sni_db.port | int }}"
         database: "{{ _sni_db.database }}"
@@ -103,3 +109,7 @@
         - _sni_state.answered | default(0) | int > 0 or servicenow_insights_act_cache_clear | bool
         - _sni_act_all | bool or not servicenow_insights_act_cache_clear | bool
         - not ansible_check_mode
+
+    - name: Insights | ACT cache write status
+      site_insights_status:
+        warning: "{{ _sni_act_saved.db_warning | default('') }}"

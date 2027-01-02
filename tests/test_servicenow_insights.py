@@ -2556,6 +2556,43 @@ class Diagnostics(unittest.TestCase):
         self.show(week, dict(values, _sni={"ok": False}))
 
 
+class HiddenDatabaseCalls(unittest.TestCase):
+    def test_every_hidden_call_that_can_speak_is_followed_by_a_visible_status(self):
+        """no_log hides a module's warning and its reason on ansible-core 2.16: the next task of the list shows them."""
+        import glob
+        import yaml
+
+        def lists(tasks):
+            yield tasks
+            for t in tasks:
+                for part in ("block", "rescue", "always"):
+                    if t.get(part):
+                        yield from lists(t[part])
+
+        spoken = 0
+        for path in sorted(glob.glob(os.path.join(HERE, "..", "roles", "servicenow_insights", "tasks", "*.yml"))):
+            with open(path) as f:
+                top = yaml.safe_load(f)
+            for tasks in lists(top):
+                for i, t in enumerate(tasks):
+                    a = t.get("site_insights_db")
+                    # silent by its own settings: nothing to show (breach.yml words its own status)
+                    if not a or (a.get("warn") is False and a.get("warn_tables", False) is False and a.get("required") is False):
+                        continue
+                    with self.subTest(file=os.path.basename(path), task=t["name"]):
+                        self.assertIs(a.get("defer_status"), True)
+                        after = [x["site_insights_status"] for x in tasks[i + 1:i + 2] if "site_insights_status" in x]
+                        self.assertEqual(len(after), 1, "the next task shows the status")
+                        text = json.dumps(after[0])
+                        self.assertIn(t["register"], text)
+                        if a.get("required") is not False:
+                            self.assertIn("db_failure", text)
+                        if a["mode"] != "check" and (a.get("warn") is not False or a.get("warn_tables", False) is not False):
+                            self.assertIn("db_warning", text)
+                        spoken += 1
+        self.assertGreaterEqual(spoken, 8)
+
+
 class ActCache(unittest.TestCase):
     """1.17.0: the ACT cache - each description's issue kept by its key's hash; the issues by ACT's short name, masked
     (the one text the database holds); only new descriptions asked; another model or prompt, another cache."""

@@ -92,6 +92,7 @@
 
 - name: Insights backfill | report each write failure once
   site_insights_status:
+    warning: "{{ _sni_bf_w.results | default([]) | selectattr('db_warning', 'defined') | map(attribute='db_warning') | unique | join(' ') }}"
     failure: "{{ _sni_bf_w.results | default([]) | selectattr('db_failure', 'defined') | map(attribute='db_failure') | unique | join(' ') }}"
 
 - name: Insights backfill | done
