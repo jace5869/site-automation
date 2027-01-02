@@ -418,6 +418,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.210.1 | 2027-01-02 | Unchanged | - |
 | 1.210.0 | 2027-01-02 | Unchanged | - |
 | 1.209.0 | 2027-01-01 | Unchanged | - |
 | 1.208.1 | 2026-12-31 | Ask ACT explains terms and steps; Expand opens with the item selected; History help | 5, 7, 8 |

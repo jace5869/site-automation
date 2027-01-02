@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.210.1 — 2027-01-02
 
 - **ServiceNow ticket insights** now explains invalid month and week settings and reports database errors and missing
   permissions once on ansible-core 2.16 and newer. Passwords and ticket text stay hidden.
@@ -9,6 +9,8 @@
   still refused.
 - **Report pages with a server table:** on a narrow window the **Share to Teams** button no longer sticks out past the table
   when the browser uses a wider font.
+
+**To set up: run Site portal - deploy** once, for the AD groups fix. Nothing else to set up.
 
 ## 1.210.0 — 2027-01-02
 
