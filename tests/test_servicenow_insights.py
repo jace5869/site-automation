@@ -2577,18 +2577,22 @@ class HiddenDatabaseCalls(unittest.TestCase):
                 for i, t in enumerate(tasks):
                     a = t.get("site_insights_db")
                     # silent by its own settings: nothing to show (breach.yml words its own status)
-                    if not a or (a.get("warn") is False and a.get("warn_tables", False) is False and a.get("required") is False):
+                    if not a:
+                        continue
+                    warns = a["mode"] != "check" and (a.get("warn") is not False or (
+                        a["mode"] in ("tickets_load", "act_load") and a.get("warn_tables") is not False))
+                    fails = a.get("required") is not False
+                    if not warns and not fails:
                         continue
                     with self.subTest(file=os.path.basename(path), task=t["name"]):
                         self.assertIs(a.get("defer_status"), True)
                         after = [x["site_insights_status"] for x in tasks[i + 1:i + 2] if "site_insights_status" in x]
                         self.assertEqual(len(after), 1, "the next task shows the status")
-                        text = json.dumps(after[0])
-                        self.assertIn(t["register"], text)
-                        if a.get("required") is not False:
-                            self.assertIn("db_failure", text)
-                        if a["mode"] != "check" and (a.get("warn") is not False or a.get("warn_tables", False) is not False):
-                            self.assertIn("db_warning", text)
+                        self.assertFalse(tasks[i + 1].get("no_log"))
+                        for key, needed in (("warning", warns), ("failure", fails)):
+                            if needed:
+                                self.assertIn(t["register"] + ".", after[0].get(key, ""))
+                                self.assertIn("db_" + key, after[0][key])
                         spoken += 1
         self.assertGreaterEqual(spoken, 8)
 
