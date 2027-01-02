@@ -140,13 +140,14 @@ class Engine(Base):
         self.ask([q(t) for t in "abcd"], concurrency=2)
         took = time.time() - t0
         c = self.calls()
-        peak = max(sum(1 for y in c if y["start"] < x["end"] and y["end"] > x["start"]) for x in c)
-        self.assertEqual(peak, 2)
+        # how many ran when one started (not: how many touched it - one before and one after are never together)
+        peak = lambda c: max(sum(1 for y in c if y["start"] <= x["start"] < y["end"]) for x in c)
+        self.assertEqual(peak(c), 2)
         self.assertGreater(took, 0.9)
         self.set_plan(dict((t, ["sleep:0.5"]) for t in "efghij"))
         r = self.ask([q(t) for t in "efghij"], concurrency=0)          # 0: up to WIDTH_ALL (4), the rest wait
         c = self.calls()[4:]
-        self.assertEqual(max(sum(1 for y in c if y["start"] < x["end"] and y["end"] > x["start"]) for x in c), A.WIDTH_ALL)
+        self.assertEqual(peak(c), A.WIDTH_ALL)
         self.assertEqual(A.WIDTH_ALL, 4)
         self.assertTrue(all(x["ran"] for x in r["questions"]))
 
